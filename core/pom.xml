@@ -173,6 +173,14 @@
             <version>${project.parent.version}</version>
         </dependency>
 
+        <!-- Hash generator for the conversion parity test only -->
+        <dependency>
+            <groupId>io.openepcis</groupId>
+            <artifactId>openepcis-event-hash-generator</artifactId>
+            <version>${project.parent.version}</version>
+            <scope>test</scope>
+        </dependency>
+
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>

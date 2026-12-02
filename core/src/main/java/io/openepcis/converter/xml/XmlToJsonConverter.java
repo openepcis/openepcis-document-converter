@@ -28,6 +28,7 @@ import io.openepcis.converter.exception.FormatConverterException;
 import io.openepcis.model.epcis.EPCISEvent;
 import io.openepcis.model.epcis.modifier.CustomExtensionAdapter;
 import io.openepcis.model.epcis.util.ConversionNamespaceContext;
+import io.openepcis.model.epcis.util.NamespaceContextUnmarshallerListener;
 import io.openepcis.model.epcis.util.EPCISNamespacePrefixMapper;
 import jakarta.xml.bind.JAXBContext;
 import jakarta.xml.bind.JAXBException;
@@ -123,6 +124,7 @@ public class XmlToJsonConverter extends XMLEventParser implements EventsConverte
       final Unmarshaller unmarshaller = jaxbContext.createUnmarshaller();
       // Inject namespace context into CustomExtensionAdapter for ILMD inline namespace discovery
       unmarshaller.setAdapter(CustomExtensionAdapter.class, new CustomExtensionAdapter(nsContext));
+      unmarshaller.setListener(new NamespaceContextUnmarshallerListener(nsContext));
       // Throw exception if invalid values are found during unmarshalling the XML
       validateXmlEvent(unmarshaller);
       // To format the JSON event after conversion

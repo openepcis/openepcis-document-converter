@@ -766,6 +766,11 @@ public class ReactiveVersionTransformer {
 
     // JSON-LD -> JSON-LD (format normalization)
     if (EPCISFormat.JSON_LD.equals(fromFormat) && EPCISFormat.JSON_LD.equals(toFormat)) {
+      // GS1-EPC-Format requested: map identifiers event by event
+      if (eventMapper.isPresent()) {
+        return withBlockingExecutor(jsonToXmlConverter.convertToJsonLd(source));
+      }
+
       // Pass through with optional event mapping
       return source.toMulti()
           .onItem().transform(buffer -> {

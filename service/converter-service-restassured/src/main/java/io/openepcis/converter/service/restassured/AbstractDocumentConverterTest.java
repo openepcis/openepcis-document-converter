@@ -15,6 +15,8 @@
  */
 package io.openepcis.converter.service.restassured;
 
+import io.openepcis.model.rest.exception.EpcisProblemTypes;
+import io.openepcis.model.rest.exception.RESTExceptionMessages;
 import io.openepcis.resources.util.Commons;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
@@ -59,7 +61,9 @@ public abstract class AbstractDocumentConverterTest {
             .post(jsonConverterAPI_2_0);
 
     Assertions.assertEquals(415, response.getStatusCode());
-    Assertions.assertEquals("NotSupportedException", response.jsonPath().get("type"));
+    Assertions.assertEquals(
+        RESTExceptionMessages.EPCIS_EXCEPTIONS + EpcisProblemTypes.UNSUPPORTED_MEDIA_TYPE_EXCEPTION,
+        response.jsonPath().get("type"));
     Assertions.assertEquals(
         "The content-type header value did not match the value in @Consumes",
         response.jsonPath().get("detail"));
@@ -147,7 +151,9 @@ public abstract class AbstractDocumentConverterTest {
             .post(xmlConverterAPI_2_0);
 
     Assertions.assertEquals(415, response.getStatusCode());
-    Assertions.assertEquals("NotSupportedException", response.jsonPath().get("type"));
+    Assertions.assertEquals(
+        RESTExceptionMessages.EPCIS_EXCEPTIONS + EpcisProblemTypes.UNSUPPORTED_MEDIA_TYPE_EXCEPTION,
+        response.jsonPath().get("type"));
     Assertions.assertEquals(
         "The content-type header value did not match the value in @Consumes",
         response.jsonPath().get("detail"));
@@ -306,7 +312,9 @@ public abstract class AbstractDocumentConverterTest {
             .post(xmlConverterAPI_1_2);
 
     Assertions.assertEquals(415, response.getStatusCode());
-    Assertions.assertEquals("NotSupportedException", response.jsonPath().get("type"));
+    Assertions.assertEquals(
+        RESTExceptionMessages.EPCIS_EXCEPTIONS + EpcisProblemTypes.UNSUPPORTED_MEDIA_TYPE_EXCEPTION,
+        response.jsonPath().get("type"));
     Assertions.assertEquals(
         "The content-type header value did not match the value in @Consumes",
         response.jsonPath().get("detail"));

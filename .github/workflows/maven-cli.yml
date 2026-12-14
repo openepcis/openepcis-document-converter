@@ -28,6 +28,7 @@ jobs:
         with:
           java-version: '25'
           distribution: 'graalvm-community'
+          cache: 'maven'
 
       - id: build_and_test
         name: build and test

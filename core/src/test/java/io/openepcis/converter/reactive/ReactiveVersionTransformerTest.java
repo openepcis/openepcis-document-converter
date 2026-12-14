@@ -19,6 +19,8 @@ import static io.openepcis.converter.MasterDataAssertions.assertMasterDataKept;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.openepcis.constants.EPCISFormat;
 import io.openepcis.constants.EPCISVersion;
 import io.openepcis.converter.Conversion;
@@ -818,6 +820,57 @@ class ReactiveVersionTransformerTest {
     String xml = convertToString(resource("/JSON/masterDataAvailableForExtension.json"),
         EPCISFormat.JSON_LD, EPCISVersion.VERSION_1_2_0);
     assertMasterDataKept(xml, "urn:epc:id:sgtin:9521234.000001.BAT2024-001");
+  }
+
+  @Test
+  void jsonToJsonAppliesEpcUrn() throws Exception {
+    // Web URI in, URN requested: the bug reported from the front end
+    JsonNode event = convertJsonToJson("2.0/EPCIS/JSON/Capture/Documents/ObjectEvent_with_digitalLink.json",
+        EPCFormat.Always_EPC_URN).at("/epcisBody/eventList/0");
+
+    // identifier translated
+    assertTrue(event.at("/quantityList/0/epcClass").asText().startsWith("urn:epc:class:lgtin:"));
+    // time kept exactly as written in the input
+    assertEquals("2013-06-08T14:58:56.591Z", event.at("/eventTime").asText());
+    // extension field kept
+    assertEquals("Example of a vendor/user extension", event.at("/example:myField").asText());
+  }
+
+  @Test
+  void jsonToJsonWithoutFormatReturnsInputUnchanged() throws Exception {
+    byte[] input = resource("/2.0/EPCIS/JSON/Capture/Documents/AggregationEvent_with_sensorData.json");
+    Conversion conversion = Conversion.builder()
+        .fromMediaType(EPCISFormat.JSON_LD)
+        .fromVersion(EPCISVersion.VERSION_2_0_0)
+        .toMediaType(EPCISFormat.JSON_LD)
+        .toVersion(EPCISVersion.VERSION_2_0_0)
+        .build();
+    ByteArrayOutputStream result = new ByteArrayOutputStream();
+    transformer.convert(input, conversion)
+        .collect().asList()
+        .await().atMost(java.time.Duration.ofSeconds(30))
+        .forEach(result::writeBytes);
+
+    // no header, no mapper: still the plain byte copy
+    assertArrayEquals(input, result.toByteArray());
+  }
+
+  // Runs JSON to JSON with the given GS1-EPC-Format and returns the parsed output
+  private JsonNode convertJsonToJson(String fixture, EPCFormat epcFormat) throws Exception {
+    BiFunction<Object, List<Object>, Object> mapper =
+        GS1FormatSupport.createMapper(FormatPreference.getInstance(epcFormat, CBVFormat.No_Preference));
+    Conversion conversion = Conversion.builder()
+        .fromMediaType(EPCISFormat.JSON_LD)
+        .fromVersion(EPCISVersion.VERSION_2_0_0)
+        .toMediaType(EPCISFormat.JSON_LD)
+        .toVersion(EPCISVersion.VERSION_2_0_0)
+        .build();
+    ByteArrayOutputStream result = new ByteArrayOutputStream();
+    transformer.mapWith(mapper).convert(resource("/" + fixture), conversion)
+        .collect().asList()
+        .await().atMost(java.time.Duration.ofSeconds(30))
+        .forEach(result::writeBytes);
+    return new ObjectMapper().readTree(result.toByteArray());
   }
 
   private byte[] resource(String name) throws Exception {

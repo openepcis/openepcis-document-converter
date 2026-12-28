@@ -19,6 +19,7 @@ import io.openepcis.constants.EPCISVersion;
 import io.openepcis.converter.Conversion;
 import io.openepcis.converter.VersionTransformerFeature;
 import io.openepcis.converter.exception.FormatConverterException;
+import io.openepcis.converter.util.SecureXmlSource;
 import io.smallrye.mutiny.Multi;
 import io.smallrye.mutiny.Uni;
 import java.io.*;
@@ -214,7 +215,8 @@ public class ReactiveXmlVersionTransformer {
   private void transform12To20(byte[] input, ByteArrayOutputStream output) throws Exception {
     Transformer transformer = from12To20.newTransformer();
     transformer.transform(
-        new StreamSource(new ByteArrayInputStream(input)),
+        // user's XML goes through the safe parser
+        SecureXmlSource.of(new ByteArrayInputStream(input)),
         new StreamResult(new BufferedOutputStream(output)));
   }
 
@@ -235,7 +237,8 @@ public class ReactiveXmlVersionTransformer {
             ? "yes" : "no");
 
     transformer.transform(
-        new StreamSource(new ByteArrayInputStream(input)),
+        // user's XML goes through the safe parser
+        SecureXmlSource.of(new ByteArrayInputStream(input)),
         new StreamResult(new BufferedOutputStream(output)));
   }
 

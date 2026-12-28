@@ -19,6 +19,7 @@ import io.openepcis.constants.EPCISVersion;
 import io.openepcis.converter.Conversion;
 import io.openepcis.converter.VersionTransformerFeature;
 import io.openepcis.converter.exception.FormatConverterException;
+import io.openepcis.converter.util.SecureXmlSource;
 import java.io.*;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -151,7 +152,7 @@ public class DefaultXmlVersionTransformer implements XmlVersionTransformer {
             from12To20
                 .newTransformer()
                 .transform(
-                    new StreamSource(inputDocument),
+                    SecureXmlSource.of(inputDocument),
                     new StreamResult(new BufferedOutputStream(outTransform)));
           } catch (Exception e) {
             try {
@@ -211,7 +212,7 @@ public class DefaultXmlVersionTransformer implements XmlVersionTransformer {
                     ? "yes"
                     : "no");
             from20T012Transformer.transform(
-                new StreamSource(inputDocument),
+                SecureXmlSource.of(inputDocument),
                 new StreamResult(new BufferedOutputStream(outTransform)));
           } catch (Throwable e) {
             try {

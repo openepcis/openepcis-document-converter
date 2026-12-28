@@ -27,6 +27,7 @@ import io.openepcis.converter.exception.FormatConverterException;
 import io.openepcis.model.epcis.EPCISEvent;
 import io.openepcis.model.epcis.modifier.CustomExtensionAdapter;
 import io.openepcis.model.epcis.util.ConversionNamespaceContext;
+import io.openepcis.model.epcis.util.NamespaceContextUnmarshallerListener;
 import io.openepcis.model.epcis.util.EPCISNamespacePrefixMapper;
 import io.smallrye.mutiny.Multi;
 import io.smallrye.mutiny.subscription.MultiEmitter;
@@ -243,6 +244,7 @@ public class ReactiveXmlToJsonConverter {
       Unmarshaller unmarshaller = jaxbContext.createUnmarshaller();
       // Inject namespace context into CustomExtensionAdapter for ILMD inline namespace discovery
       unmarshaller.setAdapter(CustomExtensionAdapter.class, new CustomExtensionAdapter(nsContext));
+      unmarshaller.setListener(new NamespaceContextUnmarshallerListener(nsContext));
 
       Map<String, String> contextAttributes = new HashMap<>();
       AtomicInteger sequenceInEventList = new AtomicInteger(0);
@@ -352,6 +354,7 @@ public class ReactiveXmlToJsonConverter {
       Unmarshaller unmarshaller = jaxbContext.createUnmarshaller();
       // Inject namespace context into CustomExtensionAdapter for ILMD inline namespace discovery
       unmarshaller.setAdapter(CustomExtensionAdapter.class, new CustomExtensionAdapter(nsContext));
+      unmarshaller.setListener(new NamespaceContextUnmarshallerListener(nsContext));
 
       AtomicInteger sequenceInEventList = new AtomicInteger(0);
 

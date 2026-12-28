@@ -15,9 +15,11 @@
  */
 package io.openepcis.converter.reactive;
 
+import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.openepcis.constants.EPCIS;
@@ -549,6 +551,70 @@ public class ReactiveJsonToXmlConverter {
     return new ReactiveJsonToXmlConverter(this.jaxbContext, Optional.ofNullable(mapper));
   }
 
+  /**
+   * JSON-LD to JSON-LD with the event mapper (GS1-EPC-Format) applied. Only identifier values change; everything else as is written.
+   */
+  public Multi<byte[]> convertToJsonLd(ReactiveConversionSource source) {
+    // the publisher emits nothing for a bare event, so keep the input bytes until the first node arrives
+    final ByteArrayOutputStream bareEvent = new ByteArrayOutputStream();
+    final AtomicBoolean nodeSeen = new AtomicBoolean(false);
+    final Multi<ByteBuffer> input = Multi.createFrom().publisher(source.toPublisher())
+            .onItem().invoke(buffer -> {
+              if (!nodeSeen.get()) {
+                final byte[] bytes = new byte[buffer.remaining()];
+                buffer.duplicate().get(bytes);
+                bareEvent.writeBytes(bytes);
+              }
+            });
+
+    final ByteArrayOutputStream out = new ByteArrayOutputStream();
+    final AtomicBoolean headerWritten = new AtomicBoolean(false);
+    final ConversionNamespaceContext documentNsContext = new ConversionNamespaceContext();
+
+    try {
+      final JsonGenerator generator = objectMapper.createGenerator(out).useDefaultPrettyPrinter();
+      final ObjectNodePublisher<ObjectNode> publisher = source.hasRetrySupport()  // same choice as createPublisher
+              ? new ObjectNodePublisher<>(input, source.retrySource())
+              : new ObjectNodePublisher<>(input);
+
+      return Multi.createFrom().publisher(publisher)
+              .onItem().transform(node -> {
+                nodeSeen.set(true);
+                bareEvent.reset();
+                // a document, not a bare event: free the copy
+                try {
+                  if (!headerWritten.get() && isHeaderNode(node)) {
+                    headerWritten.set(true);
+                    // prefixes for extension fields
+                    extractNamespacesToContext(node, documentNsContext);
+                    writeJsonHeader(generator, node);
+                  } else {
+                      // generator adds the commas
+                    generator.writeTree(mapEventNode(node, documentNsContext));
+                  }
+                  // one chunk per node, backpressure kept
+                  return drain(generator, out);
+                } catch (IOException e) {
+                  throw new FormatConverterException("Failed to convert event to JSON-LD: " + e.getMessage(), e);
+                }
+              })
+              .onCompletion().continueWith(() -> {
+                try {
+                  if (nodeSeen.get()) {
+                    generator.close();                       // closes eventList and the objects the header opened
+                    return List.of(out.toByteArray());
+                  }
+                  return List.of(mapBareEvent(bareEvent.toByteArray(), documentNsContext));
+                } catch (IOException e) {
+                  throw new FormatConverterException("Failed to convert event to JSON-LD: " + e.getMessage(), e);
+                }
+              });
+    } catch (IOException e) {
+      return Multi.createFrom().failure(
+              new FormatConverterException("Failed to initialize JSON parser: " + e.getMessage(), e));
+    }
+  }
+
   // ==================== Internal Methods ====================
 
   private ObjectNodePublisher<ObjectNode> createPublisher(ReactiveConversionSource source)
@@ -587,6 +653,87 @@ public class ReactiveJsonToXmlConverter {
       throw new FormatConverterException("Failed to convert node to EPCISEvent: " + e.getMessage(), e);
     }
   }
+
+    // Header fields as they are, then opens epcisBody (and queryResults/resultsBody) up to the eventList array
+    private static void writeJsonHeader(JsonGenerator generator, ObjectNode header) throws IOException {
+        generator.writeStartObject();
+        for (Map.Entry<String, JsonNode> field : header.properties()) {
+            if (!EPCIS.EPCIS_BODY_IN_CAMEL_CASE.equals(field.getKey())) {
+                generator.writeFieldName(field.getKey());
+                generator.writeTree(field.getValue());
+            }
+        }
+        generator.writeObjectFieldStart(EPCIS.EPCIS_BODY_IN_CAMEL_CASE);
+
+        if (EPCIS.EPCIS_QUERY_DOCUMENT.equals(header.path(EPCIS.TYPE).asText())) {
+            generator.writeObjectFieldStart(EPCIS.QUERY_RESULTS_IN_CAMEL_CASE);
+            for (Map.Entry<String, JsonNode> field : header.path(EPCIS.EPCIS_BODY_IN_CAMEL_CASE)
+                    .path(EPCIS.QUERY_RESULTS_IN_CAMEL_CASE).properties()) {
+                if (field.getValue().isValueNode()) {                 // subscriptionID, queryName
+                    generator.writeFieldName(field.getKey());
+                    generator.writeTree(field.getValue());
+                }
+            }
+            generator.writeObjectFieldStart(EPCIS.RESULTS_BODY_IN_CAMEL_CASE);
+        }
+
+        generator.writeArrayFieldStart(EPCIS.EVENT_LIST_IN_CAMEL_CASE);
+    }
+
+    // A bare event is mapped like any other event; input that is not an event is returned unchanged
+    private byte[] mapBareEvent(byte[] input, ConversionNamespaceContext documentNsContext) throws IOException {
+        final JsonNode node = objectMapper.readTree(input);                         // one event only, small
+        if (!(node instanceof ObjectNode event) || !isEventType(event.path(EPCIS.TYPE).asText())) {
+            return input;
+        }
+        return objectMapper.writerWithDefaultPrettyPrinter().writeValueAsBytes(mapEventNode(event, documentNsContext));
+    }
+
+    // Runs the mapper on the event model, then copies back only the identifiers it changed
+    private JsonNode mapEventNode(ObjectNode node, ConversionNamespaceContext documentNsContext) throws IOException {
+        final ConversionNamespaceContext nsContext = ConversionNamespaceContext.createEventScoped(documentNsContext);
+        if (node.has(EPCIS.CONTEXT)) {
+            extractNamespacesToContext(node, nsContext);                              // event-level prefixes
+        }
+        final EPCISEvent event = nodeToEvent(node, nsContext);
+        if (event == null || eventMapper.isEmpty()) {
+            return node;
+        }
+        final Object mapped = eventMapper.get().apply(event, List.of(nsContext.getNamespacesForXml()));
+        final JsonNode mappedNode = objectMapper.readTree(objectMapper.writer()
+                .withAttribute(ConversionNamespaceContext.ATTR_KEY, nsContext)         // keeps extension prefixes aligned
+                .writeValueAsBytes(mapped));
+        return keepIdentifiers(node, mappedNode);
+    }
+
+    // Walks input and mapped event side by side; only urn:/http(s) strings are taken from the mapped one,
+    // so times, numbers and extension fields the event model does not keep stay as in the input
+    private static JsonNode keepIdentifiers(JsonNode original, JsonNode mapped) {
+        if (original.isTextual()) {
+            final String value = original.textValue();
+            return mapped.isTextual() && (value.startsWith("urn:") || value.startsWith("http")) ? mapped : original;
+        }
+        if (original instanceof ObjectNode object && mapped.isObject()) {
+            for (Map.Entry<String, JsonNode> field : object.properties()) {
+                final JsonNode mappedValue = mapped.get(field.getKey());
+                if (mappedValue != null) {                                              // field the model dropped: keep input
+                    field.setValue(keepIdentifiers(field.getValue(), mappedValue));
+                }
+            }
+        } else if (original instanceof ArrayNode array && mapped.isArray() && array.size() == mapped.size()) {
+            for (int i = 0; i < array.size(); i++) {
+                array.set(i, keepIdentifiers(array.get(i), mapped.get(i)));
+            }
+        }
+        return original;
+    }
+
+    private static byte[] drain(JsonGenerator generator, ByteArrayOutputStream out) throws IOException {
+        generator.flush();                                                          // push generator bytes into out
+        final byte[] bytes = out.toByteArray();
+        out.reset();                                                                // nothing builds up between events
+        return bytes;
+    }
 
   private boolean isEventType(String type) {
     return "ObjectEvent".equals(type) ||

@@ -30,6 +30,7 @@ import io.openepcis.model.epcis.util.EPCISNamespacePrefixMapper;
 import io.openepcis.constants.EPCIS;
 import io.openepcis.model.epcis.modifier.CustomExtensionAdapter;
 import io.openepcis.model.epcis.util.ConversionNamespaceContext;
+import io.openepcis.model.epcis.util.NamespaceContextUnmarshallerListener;
 import io.smallrye.mutiny.Multi;
 import io.smallrye.mutiny.Uni;
 import io.smallrye.mutiny.infrastructure.Infrastructure;
@@ -766,6 +767,11 @@ public class ReactiveVersionTransformer {
 
     // JSON-LD -> JSON-LD (format normalization)
     if (EPCISFormat.JSON_LD.equals(fromFormat) && EPCISFormat.JSON_LD.equals(toFormat)) {
+      // GS1-EPC-Format requested: map identifiers event by event
+      if (eventMapper.isPresent()) {
+        return withBlockingExecutor(jsonToXmlConverter.convertToJsonLd(source));
+      }
+
       // Pass through with optional event mapping
       return source.toMulti()
           .onItem().transform(buffer -> {
@@ -977,6 +983,7 @@ public class ReactiveVersionTransformer {
       Unmarshaller unmarshaller = jaxbContext.createUnmarshaller();
       // Inject namespace context into CustomExtensionAdapter for ILMD inline namespace discovery
       unmarshaller.setAdapter(CustomExtensionAdapter.class, new CustomExtensionAdapter(nsContext));
+      unmarshaller.setListener(new NamespaceContextUnmarshallerListener(nsContext));
 
       AtomicInteger sequenceInEventList = new AtomicInteger(0);
 

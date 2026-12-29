@@ -154,11 +154,11 @@ public class VersionTransformer {
             conversion.onFailure().orElse(null)
         );
 
-    // For bare JSON event conversion to XML use this
+    // A bare JSON event becomes a bare XML 2.0 event. XML 1.2 needs a document, the reactive path creates it
     if (EPCISFormat.JSON_LD.equals(conversion.fromMediaType())
             && EPCISFormat.XML.equals(conversion.toMediaType())
+            && EPCISVersion.VERSION_2_0_0.equals(conversion.toVersion())
             && !AttributePreScanUtil.hasEpcisBody(inputDocument)){
-      // The reactive path streams through ObjectNodePublisher, which drops a body with no eventList
       return convertBareJsonEventToXml(inputDocument);
     }
 
@@ -361,7 +361,8 @@ public class VersionTransformer {
     final ByteArrayOutputStream out = new ByteArrayOutputStream();
 
     try (EventHandler handler = new EventHandler(new XmlEPCISEventCollector(out))) {
-      jsonToXmlConverter.convert(inputDocument, handler);
+      // The converter keeps the prefixes of its event, so every conversion needs its own
+      new JsonToXmlConverter(jaxbContext).mapWith(epcisEventMapper.orElse(null)).convert(inputDocument, handler);
     } catch (FormatConverterException e) {
       throw e;                                             // keep the original message, it names the real problem
     } catch (Exception e) {

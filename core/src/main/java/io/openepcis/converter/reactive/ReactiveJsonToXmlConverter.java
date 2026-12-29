@@ -45,6 +45,7 @@ import java.io.StringReader;
 import java.io.StringWriter;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.Flow;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -212,10 +213,14 @@ public class ReactiveJsonToXmlConverter {
                 }
 
                 byte[] eventBytes = marshalEvent(node, eventScopedContext, sequence);
-                if (eventBytes != null && eventBytes.length > 0) {
-                  return Multi.createFrom().item(eventBytes);
+                if (eventBytes == null || eventBytes.length == 0) {
+                  return Multi.createFrom().empty();
                 }
-                return Multi.createFrom().empty();
+                if (headerEmitted.compareAndSet(false, true)) {
+                  // A bare event: the XML document around it is created here
+                  return Multi.createFrom().items(createXmlHeader(null, documentNsContext, true, null, null), eventBytes);
+                }
+                return Multi.createFrom().item(eventBytes);
               } catch (Exception e) {
                 return Multi.createFrom().failure(
                     new FormatConverterException("Failed to marshal event: " + e.getMessage(), e));
@@ -225,6 +230,9 @@ public class ReactiveJsonToXmlConverter {
             return Multi.createFrom().empty();
           })
           .onCompletion().continueWith(() -> {
+            if (!headerEmitted.get()) {
+              throw new FormatConverterException("The JSON input contains no EPCIS document and no EPCIS event");
+            }
             // Emit footer as a single-element list
             return List.of(createXmlFooter(isEPCISDocument.get()));
           });
@@ -298,7 +306,9 @@ public class ReactiveJsonToXmlConverter {
       xmlEventWriter.add(events.createAttribute(EPCIS.SCHEMA_VERSION, EPCISVersion.VERSION_2_0_0.getSchemaVersion()));
 
       // Add creationDate attribute
-      if (headerNode != null && headerNode.has(EPCIS.CREATION_DATE)) {
+      if (headerNode == null) {
+        xmlEventWriter.add(events.createAttribute(EPCIS.CREATION_DATE, Instant.now().toString()));
+      } else if (headerNode.has(EPCIS.CREATION_DATE)) {
         xmlEventWriter.add(events.createAttribute(EPCIS.CREATION_DATE, headerNode.get(EPCIS.CREATION_DATE).asText()));
       }
 

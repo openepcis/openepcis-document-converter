@@ -17,7 +17,9 @@ package io.openepcis.converter.reactive;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -40,6 +42,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Flow;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -162,6 +165,23 @@ class LargeDocumentStreamingTest {
     assertFalse(read.isDone());
     stream.close();
     assertEquals(-1, read.get(10, TimeUnit.SECONDS));
+  }
+
+  // A document cut off by an executor that takes no more work must not look like a complete one
+  @ParameterizedTest
+  @EnumSource(value = EPCISFormat.class, names = {"XML", "JSON_LD"})
+  void executorShutDownInTheMiddleIsReportedAsAnError(final EPCISFormat format) throws Exception {
+    final ExecutorService executor = Executors.newFixedThreadPool(2);
+    final EPCISVersion version = format == EPCISFormat.XML ? EPCISVersion.VERSION_1_2_0 : EPCISVersion.VERSION_2_0_0;
+    try (InputStream converted = new VersionTransformer(executor)
+        .convert(new ByteArrayInputStream(xmlDocument(5_000)), xmlTo(format, version))) {
+      assertTrue(converted.read() >= 0);
+      executor.shutdown();
+      final IOException error = assertThrows(IOException.class, converted::readAllBytes);
+      assertInstanceOf(RejectedExecutionException.class, error.getCause());
+    } finally {
+      executor.shutdownNow();
+    }
   }
 
   private static Conversion xmlTo(final EPCISFormat format, final EPCISVersion version) {

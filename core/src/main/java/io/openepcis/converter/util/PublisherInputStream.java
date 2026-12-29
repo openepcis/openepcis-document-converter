@@ -121,7 +121,8 @@ public final class PublisherInputStream extends InputStream
                   + " bytes in "
                   + chunksReceived
                   + " chunks");
-      queue.offer(END);
+      // The document is incomplete, so the reader must get an error and not a normal end
+      queue.offer(t);
     } else {
       LOG.log(
           Level.ERROR,
@@ -162,8 +163,9 @@ public final class PublisherInputStream extends InputStream
     try {
       subscription.request(toRequest);
     } catch (RejectedExecutionException e) {
-      LOG.log(Level.TRACE, "Executor shutting down, closing stream gracefully");
-      close();
+      LOG.log(Level.TRACE, "Executor rejected the request, the document is incomplete");
+      subscription.cancel();
+      queue.offer(e);
     }
   }
 

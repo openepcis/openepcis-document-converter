@@ -92,13 +92,16 @@ class XmlExternalAccessTest {
     }
   }
 
-  private static String document(final String version) throws Exception {
-    try (InputStream in =
-        XmlExternalAccessTest.class.getResourceAsStream(
-            "/" + version + "/EPCIS/XML/Capture/Documents/ObjectEvent.xml")) {
-      return new String(in.readAllBytes(), StandardCharsets.UTF_8)
-          .replaceFirst("^\\s*<\\?xml[^>]*\\?>", "");
-    }
+  private static String document(final String version) {
+    return """
+        <epcis:EPCISDocument xmlns:epcis="urn:epcglobal:epcis:xsd:%s" schemaVersion="%s"
+            creationDate="2025-01-01T10:00:00Z"><EPCISBody><EventList><ObjectEvent>
+          <eventTime>2025-01-01T10:00:00Z</eventTime>
+          <eventTimeZoneOffset>+01:00</eventTimeZoneOffset>
+          <epcList><epc>urn:epc:id:sgtin:9521321.012345.1</epc></epcList>
+          <action>OBSERVE</action>
+        </ObjectEvent></EventList></EPCISBody></epcis:EPCISDocument>
+        """.formatted("1.2".equals(version) ? "1" : "2", version);
   }
 
   private static Conversion conversion(final String from, final String to) {

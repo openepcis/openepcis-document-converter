@@ -196,8 +196,8 @@ public class VersionTransformer {
     final String preScanVersion = AttributePreScanUtil.scanSchemaVersion(epcisDocument);
 
     if (preScanVersion.isEmpty()) {
-      // for bare JSON event the schemaVersion is not present, so we assume it is 2.0.0 (lowest JSON supported version)
-      if(AttributePreScanUtil.isJson(epcisDocument)){
+      // A bare event has no schemaVersion, so we assume 2.0.0 (lowest version with JSON support)
+      if (AttributePreScanUtil.isJson(epcisDocument) || AttributePreScanUtil.isBareXmlEvent(epcisDocument)) {
         return EPCISVersion.VERSION_2_0_0;
       }
 

@@ -31,8 +31,8 @@
 	<!-- entry-point for root element(s) -->
 	<xsl:template match="/*">
 		<xsl:choose>
-			<!-- match EPCISDocument version 2.0 -->
-			<xsl:when test="name() = 'epcis:EPCISDocument' and @schemaVersion = '2.0'">
+			<!-- match EPCISDocument version 2.0, whatever prefix it uses -->
+			<xsl:when test="local-name() = 'EPCISDocument' and @schemaVersion = '2.0' and EPCISBody">
 				<xsl:call-template name="convert-to-1.2" />
 			</xsl:when>
 			<!-- match EPCISQueryDocument version 2.0, as a query interface answers it -->

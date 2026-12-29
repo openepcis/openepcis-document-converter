@@ -25,8 +25,8 @@
     <!-- entry-point for root element(s) -->
     <xsl:template match="/*">
         <xsl:choose>
-            <!-- match EPCISDocument version 1.2 -->
-            <xsl:when test="name() = 'epcis:EPCISDocument' and @schemaVersion = '1.2'">
+            <!-- match EPCISDocument version 1.2, whatever prefix it uses -->
+            <xsl:when test="local-name() = 'EPCISDocument' and @schemaVersion = '1.2' and EPCISBody">
                 <xsl:call-template name="convert-to-2.0"/>
             </xsl:when>
             <!-- simply copy otherwise -->
@@ -40,9 +40,13 @@
     <xsl:template name="convert-to-2.0">
         <epcis:EPCISDocument
                 xmlns:epcis="urn:epcglobal:epcis:xsd:2" schemaVersion="2.0">
+            <!-- with another prefix, the namespaces declared on the document were always kept -->
+            <xsl:if test="name() != 'epcis:EPCISDocument'">
+                <xsl:copy-of select="namespace::*[name() != '' and name() != 'epcis' and . != 'urn:epcglobal:epcis:xsd:1']"/>
+            </xsl:if>
             <xsl:copy-of select="@*[name()!='schemaVersion']"/>
             <EPCISBody>
-                <!-- copy attributes to keep user user defined extension -->
+                <!-- copy attributes to keep user defined extension -->
                 <xsl:apply-templates mode="copy-nodes" select="EPCISBody/@*"/>
                 <xsl:for-each select="EPCISBody/*">
                     <xsl:choose>

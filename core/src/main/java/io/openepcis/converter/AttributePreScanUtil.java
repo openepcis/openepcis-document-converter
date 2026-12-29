@@ -15,11 +15,17 @@
  */
 package io.openepcis.converter;
 
+import io.openepcis.constants.EPCIS;
 import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import javax.xml.stream.XMLInputFactory;
+import javax.xml.stream.XMLStreamConstants;
+import javax.xml.stream.XMLStreamException;
+import javax.xml.stream.XMLStreamReader;
 
 public class AttributePreScanUtil {
 
@@ -28,6 +34,13 @@ public class AttributePreScanUtil {
     private static final Pattern SCHEMA_VERSION_PATTERN = Pattern.compile(SCHEMA_VERSION_REGEX);
     private static final int READ_LIMIT = 1000000;
     private static final int FORMAT_SNIFF_LIMIT = 64; // bytes to inspect for bare event for format/version detection
+    private static final int ROOT_ELEMENT_LIMIT = 64 * 1024; // bytes in which the XML root element must start
+    private static final XMLInputFactory XML_INPUT_FACTORY = XMLInputFactory.newInstance();
+
+    static {
+        XML_INPUT_FACTORY.setProperty(XMLInputFactory.SUPPORT_DTD, false);
+        XML_INPUT_FACTORY.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
+    }
 
     /**
      * Detect the schema version for the provided document by reading schemaVersion
@@ -93,6 +106,30 @@ public class AttributePreScanUtil {
                 if (b == '<') return false;  // XML declaration
             }
             return false; // FORMAT_SNIFF_LIMIT reached nothing was able to detect
+        } finally {
+            input.reset();
+        }
+    }
+
+    /**
+     * Detect if the document is a single XML event without the surrounding EPCISDocument.
+     * EPCIS events are not in a namespace, only the document element is.
+     */
+    public static boolean isBareXmlEvent(final BufferedInputStream input) throws IOException {
+        input.mark(ROOT_ELEMENT_LIMIT);
+        try {
+            final XMLStreamReader reader =
+                    XML_INPUT_FACTORY.createXMLStreamReader(new ByteArrayInputStream(input.readNBytes(ROOT_ELEMENT_LIMIT)));
+            while (reader.hasNext()) {
+                if (reader.next() == XMLStreamConstants.START_ELEMENT) {
+                    final String namespace = reader.getNamespaceURI();
+                    return (namespace == null || namespace.isEmpty())
+                            && EPCIS.EPCIS_EVENT_TYPES.contains(reader.getLocalName());
+                }
+            }
+            return false;
+        } catch (XMLStreamException e) {
+            return false; // not XML
         } finally {
             input.reset();
         }

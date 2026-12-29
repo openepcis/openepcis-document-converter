@@ -15,6 +15,7 @@
  */
 package io.openepcis.converter.reactive;
 
+import io.openepcis.converter.util.PublisherInputStream;
 import io.openepcis.reactive.util.NettyBufferSupport;
 import io.smallrye.mutiny.Multi;
 import java.io.ByteArrayInputStream;
@@ -377,6 +378,17 @@ public final class ReactiveConversionSource {
    */
   public Multi<ByteBuffer> toMulti() {
     return Multi.createFrom().publisher(publisher);
+  }
+
+  /**
+   * The result of a first conversion step as the input of the next one.
+   *
+   * <p>If the first step reads its own input while it is asked for more, the next step can pull from it on the same
+   * thread. Otherwise the result arrives at any time, like from every other publisher.
+   */
+  static ReactiveConversionSource fromStep(ReactiveConversionSource input, Multi<ByteBuffer> result) {
+    return new ReactiveConversionSource(result, null, false, null,
+        input.blockingInput() == null ? null : () -> PublisherInputStream.from(result));
   }
 
   /**

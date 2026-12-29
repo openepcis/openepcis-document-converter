@@ -35,11 +35,11 @@ import javax.xml.stream.XMLStreamReader;
  * <p>An {@code InputStream} or {@code byte[]} source is parsed while it is read. Any other publisher is
  * collected first, because StAX would have to block a thread until the next bytes arrive.
  */
-final class XmlStepReader<T> {
+public final class XmlStepReader<T> {
 
   /** Returns the next result, or null at the end of the document. */
   @FunctionalInterface
-  interface Step<T> {
+  public interface Step<T> {
     T next(XMLStreamReader reader) throws Exception;
   }
 
@@ -56,10 +56,15 @@ final class XmlStepReader<T> {
     this.failureMessage = failureMessage;
   }
 
-  static <T> Multi<T> read(ReactiveConversionSource source,
-                           XMLInputFactory factory,
-                           Supplier<Step<T>> steps,
-                           String failureMessage) {
+  /**
+   * Reads the document of the source with a new {@code Step} for every subscription.
+   *
+   * @param failureMessage message of the {@code FormatConverterException} when a step or the parser fails
+   */
+  public static <T> Multi<T> read(ReactiveConversionSource source,
+                                  XMLInputFactory factory,
+                                  Supplier<Step<T>> steps,
+                                  String failureMessage) {
     if (source.blockingInput() != null) {
       return read(source.blockingInput(), factory, steps, failureMessage);
     }

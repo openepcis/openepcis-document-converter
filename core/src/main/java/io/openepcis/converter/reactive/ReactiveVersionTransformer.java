@@ -728,7 +728,7 @@ public class ReactiveVersionTransformer {
         && EPCISVersion.VERSION_1_2_0.equals(toVersion)) {
       BiFunction<Object, List<Object>, Object> effectiveMapper = getEffectiveMapper(EPCISVersion.VERSION_1_2_0);
       ReactiveJsonToXmlConverter jsonToXmlWithMapper = new ReactiveJsonToXmlConverter(jaxbContext, Optional.of(effectiveMapper));
-      return withBlockingExecutor(toXml12(jsonToXmlWithMapper.convert(source), conversion));
+      return withBlockingExecutor(toXml12(source, jsonToXmlWithMapper.convert(source), conversion));
     }
 
     // XML 2.0 -> JSON-LD 2.0 - blocking StAX parsing
@@ -746,11 +746,8 @@ public class ReactiveVersionTransformer {
         && (EPCISVersion.VERSION_1_2_0.equals(fromVersion) || EPCISVersion.VERSION_1_1_0.equals(fromVersion))) {
       BiFunction<Object, List<Object>, Object> effectiveMapper = getEffectiveMapper(EPCISVersion.VERSION_2_0_0, EPCISFormat.JSON_LD);
       ReactiveXmlToJsonConverter xmlToJsonWithMapper = new ReactiveXmlToJsonConverter(jaxbContext, Optional.of(effectiveMapper));
-      return withBlockingExecutor(xmlVersionTransformer.transform(source,
-              Conversion.of(null, fromVersion, null, EPCISVersion.VERSION_2_0_0))
-          .plug(bytes -> xmlToJsonWithMapper.convert(
-              ReactiveConversionSource.fromMulti(
-                  bytes.onItem().transform(b -> ByteBuffer.wrap(b))))));
+      return withBlockingExecutor(
+          inTwoSteps(source, toXml20(source, fromVersion), xmlToJsonWithMapper::convert));
     }
 
     // JSON-LD -> JSON-LD (format normalization)
@@ -812,11 +809,8 @@ public class ReactiveVersionTransformer {
     // XML 1.2 input (transform to 2.0 first) - blocking XSLT + StAX
     if (EPCISFormat.XML.equals(fromFormat)
         && (EPCISVersion.VERSION_1_2_0.equals(fromVersion) || EPCISVersion.VERSION_1_1_0.equals(fromVersion))) {
-      return withBlockingExecutor(xmlVersionTransformer.transform(source,
-              Conversion.of(null, fromVersion, null, EPCISVersion.VERSION_2_0_0))
-          .plug(bytes -> xmlToJsonConverter.convertToEvents(
-              ReactiveConversionSource.fromMulti(
-                  bytes.onItem().transform(b -> ByteBuffer.wrap(b))))));
+      return withBlockingExecutor(
+          inTwoSteps(source, toXml20(source, fromVersion), xmlToJsonConverter::convertToEvents));
     }
 
     return Multi.createFrom().failure(
@@ -894,24 +888,18 @@ public class ReactiveVersionTransformer {
     // Map to capture document-level attributes (creationDate, schemaVersion, etc.) during parsing
     final Map<String, String> documentAttributes = new ConcurrentHashMap<>();
 
-    // Step 1: If input is XML 1.2/1.1, transform to XML 2.0 first (required for parsing)
-    ReactiveConversionSource xml20Source = source;
-    if (fromVersion != null && !EPCISVersion.VERSION_2_0_0.equals(fromVersion)) {
-      xml20Source = ReactiveConversionSource.fromMulti(
-          xmlVersionTransformer.transform(source,
-              Conversion.of(null, fromVersion, null, EPCISVersion.VERSION_2_0_0))
-          .onItem().transform(ByteBuffer::wrap));
-    }
-
+    // Step 1: If input is XML 1.2/1.1, transform to XML 2.0 first (required for parsing).
     // Step 2: Parse XML 2.0 to events (internal method - NO mapper applied during parsing)
-    Multi<EPCISEvent> events = parseXmlToEvents(xml20Source, documentAttributes);
+    Multi<EPCISEvent> events = fromVersion == null || EPCISVersion.VERSION_2_0_0.equals(fromVersion)
+        ? parseXmlToEvents(source, documentAttributes)
+        : inTwoSteps(source, toXml20(source, fromVersion), xml20 -> parseXmlToEvents(xml20, documentAttributes));
 
     // Step 3: Marshal events back to XML 2.0 with format transformation
     Multi<byte[]> xml20WithFormats = marshalEventsToXml(events, effectiveMapper, documentAttributes);
 
     // Step 4: If target is XML 1.2, transform XML 2.0 → XML 1.2
     if (EPCISVersion.VERSION_1_2_0.equals(toVersion)) {
-      return toXml12(xml20WithFormats, conversion);
+      return toXml12(source, xml20WithFormats, conversion);
     }
 
     return xml20WithFormats;
@@ -1327,24 +1315,37 @@ public class ReactiveVersionTransformer {
 
   // ==================== Helper Methods ====================
 
+  /** XML 1.2 or 1.1 to XML 2.0. */
+  private Multi<byte[]> toXml20(ReactiveConversionSource source, EPCISVersion fromVersion) {
+    return xmlVersionTransformer.transform(source,
+        Conversion.of(null, fromVersion, null, EPCISVersion.VERSION_2_0_0));
+  }
+
+  /** XML 2.0 to XML 1.2. The XML 2.0 is itself the result of a conversion of the source. */
+  private Multi<byte[]> toXml12(ReactiveConversionSource source, Multi<byte[]> xml20, Conversion conversion) {
+    return inTwoSteps(source, xml20, xml -> xmlVersionTransformer.transform(xml,
+        Conversion.builder()
+            .generateGS1CompliantDocument(conversion.generateGS1CompliantDocument().orElse(null))
+            .fromMediaType(null)
+            .fromVersion(EPCISVersion.VERSION_2_0_0)
+            .toVersion(EPCISVersion.VERSION_1_2_0)
+            .build()));
+  }
+
   /**
-   * XML 2.0 to XML 1.2. Runs on the thread of its caller: a second thread per conversion could use up the
-   * executor, and then every running conversion waits for a thread that never gets free.
+   * Gives the result of a first conversion to a second one. Both run on the thread of the caller: a second thread per
+   * conversion could use up the executor, and then every running conversion waits for a thread that never gets free.
    */
-  private Multi<byte[]> toXml12(Multi<byte[]> xml20, Conversion conversion) {
+  private static <T> Multi<T> inTwoSteps(ReactiveConversionSource source, Multi<byte[]> first,
+                                         Function<ReactiveConversionSource, Multi<T>> second) {
     return Multi.createFrom().deferred(() -> {
-      // A failure of the first part is reported as it is, without the wrapping of the second part
-      final AtomicReference<Throwable> xml20Failure = new AtomicReference<>();
-      return xmlVersionTransformer.transform(
-              ReactiveConversionSource.fromMulti(
-                  xml20.onFailure().invoke(xml20Failure::set).onItem().transform(ByteBuffer::wrap)),
-              Conversion.builder()
-                  .generateGS1CompliantDocument(conversion.generateGS1CompliantDocument().orElse(null))
-                  .fromMediaType(null)
-                  .fromVersion(EPCISVersion.VERSION_2_0_0)
-                  .toVersion(EPCISVersion.VERSION_1_2_0)
-                  .build())
-          .onFailure().transform(failure -> Optional.ofNullable(xml20Failure.get()).orElse(failure));
+      // A failure of the first step is reported as it is, without the wrapping of the second one
+      final AtomicReference<Throwable> firstFailure = new AtomicReference<>();
+      final Multi<ByteBuffer> result = first
+          .onFailure().invoke(firstFailure::set)
+          .onItem().transform(ByteBuffer::wrap);
+      return second.apply(ReactiveConversionSource.fromStep(source, result))
+          .onFailure().transform(failure -> Optional.ofNullable(firstFailure.get()).orElse(failure));
     });
   }
 

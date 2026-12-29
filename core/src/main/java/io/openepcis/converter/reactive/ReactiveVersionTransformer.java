@@ -33,8 +33,6 @@ import io.openepcis.model.epcis.util.ConversionNamespaceContext;
 import io.openepcis.model.epcis.util.NamespaceContextUnmarshallerListener;
 import io.smallrye.mutiny.Multi;
 import io.smallrye.mutiny.Uni;
-import io.smallrye.mutiny.infrastructure.Infrastructure;
-import io.smallrye.mutiny.subscription.MultiEmitter;
 import jakarta.xml.bind.JAXBContext;
 import jakarta.xml.bind.JAXBException;
 import jakarta.xml.bind.Marshaller;
@@ -52,6 +50,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.Flow;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -725,22 +724,11 @@ public class ReactiveVersionTransformer {
 
     // JSON-LD -> XML 1.2 (JSON -> XML 2.0 -> XML 1.2) - blocking JAXB + XSLT
     // Default format: URN (Always_EPC_URN, Always_URN) for XML 1.2
-    // Chain the converters: pipe XML 2.0 output to XML 1.2 transformer input
     if (EPCISFormat.JSON_LD.equals(fromFormat) && EPCISFormat.XML.equals(toFormat)
         && EPCISVersion.VERSION_1_2_0.equals(toVersion)) {
       BiFunction<Object, List<Object>, Object> effectiveMapper = getEffectiveMapper(EPCISVersion.VERSION_1_2_0);
       ReactiveJsonToXmlConverter jsonToXmlWithMapper = new ReactiveJsonToXmlConverter(jaxbContext, Optional.of(effectiveMapper));
-      return withBlockingExecutor(
-          chainMultiToMulti(
-              jsonToXmlWithMapper.convert(source),
-              xml20Bytes -> xmlVersionTransformer.transform(
-                  ReactiveConversionSource.fromMulti(xml20Bytes.onItem().transform(ByteBuffer::wrap)),
-                  Conversion.builder()
-                      .generateGS1CompliantDocument(conversion.generateGS1CompliantDocument().orElse(null))
-                      .fromMediaType(null)
-                      .fromVersion(EPCISVersion.VERSION_2_0_0)
-                      .toVersion(EPCISVersion.VERSION_1_2_0)
-                      .build())));
+      return withBlockingExecutor(toXml12(jsonToXmlWithMapper.convert(source), conversion));
     }
 
     // XML 2.0 -> JSON-LD 2.0 - blocking StAX parsing
@@ -923,16 +911,7 @@ public class ReactiveVersionTransformer {
 
     // Step 4: If target is XML 1.2, transform XML 2.0 → XML 1.2
     if (EPCISVersion.VERSION_1_2_0.equals(toVersion)) {
-      return chainMultiToMulti(
-          xml20WithFormats,
-          xml20Bytes -> xmlVersionTransformer.transform(
-              ReactiveConversionSource.fromMulti(xml20Bytes.onItem().transform(ByteBuffer::wrap)),
-              Conversion.builder()
-                  .generateGS1CompliantDocument(conversion.generateGS1CompliantDocument().orElse(null))
-                  .fromMediaType(null)
-                  .fromVersion(EPCISVersion.VERSION_2_0_0)
-                  .toVersion(EPCISVersion.VERSION_1_2_0)
-                  .build()));
+      return toXml12(xml20WithFormats, conversion);
     }
 
     return xml20WithFormats;
@@ -953,42 +932,32 @@ public class ReactiveVersionTransformer {
     // Create conversion-scoped namespace context
     final ConversionNamespaceContext nsContext = new ConversionNamespaceContext();
 
-    // Collect all bytes first (StAX needs complete document), then parse events
-    return source.toMulti()
-        .onItem().transform(buffer -> {
-          byte[] bytes = new byte[buffer.remaining()];
-          buffer.get(bytes);
-          return bytes;
-        })
-        .collect().in(ByteArrayOutputStream::new, (baos, bytes) -> {
-          try {
-            baos.write(bytes);
-          } catch (IOException e) {
-            throw new UncheckedIOException(e);
-          }
-        })
-        .onItem().transformToMulti(baos ->
-            Multi.createFrom().emitter(emitter -> parseEventsInternal(baos.toByteArray(), emitter, nsContext, documentAttributes)));
+    return XmlStepReader.read(source, XML_INPUT_FACTORY,
+        () -> new EventStep(nsContext, documentAttributes), "XML event parsing failed");
   }
 
-  /**
-   * Internal method to parse events from XML bytes.
-   */
-  private void parseEventsInternal(byte[] xmlBytes, MultiEmitter<? super EPCISEvent> emitter,
-                                    ConversionNamespaceContext nsContext,
-                                    Map<String, String> documentAttributes) {
-    XMLStreamReader reader = null;
-    try (InputStream is = new ByteArrayInputStream(xmlBytes)) {
-      reader = XML_INPUT_FACTORY.createXMLStreamReader(is);
-      Unmarshaller unmarshaller = jaxbContext.createUnmarshaller();
+  /** Returns the events of an XML 2.0 document one at a time and keeps the document attributes. */
+  private final class EventStep implements XmlStepReader.Step<EPCISEvent> {
+    private final ConversionNamespaceContext nsContext;
+    private final Map<String, String> documentAttributes;
+    private final Unmarshaller unmarshaller;
+    private final AtomicInteger sequenceInEventList = new AtomicInteger(0);
+
+    private EventStep(ConversionNamespaceContext nsContext, Map<String, String> documentAttributes) {
+      this.nsContext = nsContext;
+      this.documentAttributes = documentAttributes;
+      try {
+        this.unmarshaller = jaxbContext.createUnmarshaller();
+      } catch (JAXBException e) {
+        throw new FormatConverterException("Failed to create the unmarshaller", e);
+      }
       // Inject namespace context into CustomExtensionAdapter for ILMD inline namespace discovery
       unmarshaller.setAdapter(CustomExtensionAdapter.class, new CustomExtensionAdapter(nsContext));
       unmarshaller.setListener(new NamespaceContextUnmarshallerListener(nsContext));
+    }
 
-      AtomicInteger sequenceInEventList = new AtomicInteger(0);
-
-      reader.next();
-
+    @Override
+    public EPCISEvent next(XMLStreamReader reader) throws Exception {
       while (reader.hasNext()) {
         if (reader.isStartElement()) {
           String name = reader.getLocalName();
@@ -1029,32 +998,20 @@ public class ReactiveVersionTransformer {
             if (event instanceof EPCISEvent epcisEvent) {
               epcisEvent.getOpenEPCISExtension().setSequenceInEPCISDoc(sequenceInEventList.incrementAndGet());
               epcisEvent.getOpenEPCISExtension().setConversionNamespaceContext(eventScopedCtx);
-              emitter.emit(epcisEvent);
+              return epcisEvent;
             }
             continue;
           }
         } else if (reader.isEndElement()) {
           String name = reader.getLocalName();
           if (name.equalsIgnoreCase(EPCIS.EPCIS_DOCUMENT) || name.equalsIgnoreCase(EPCIS.EPCIS_QUERY_DOCUMENT)) {
-            break;
+            return null;
           }
         }
 
         reader.next();
       }
-
-      emitter.complete();
-
-    } catch (Exception e) {
-      emitter.fail(new FormatConverterException("XML event parsing failed", e));
-    } finally {
-      if (reader != null) {
-        try {
-          reader.close();
-        } catch (XMLStreamException ignored) {
-          // Best effort cleanup
-        }
-      }
+      return null;
     }
   }
 
@@ -1371,133 +1328,24 @@ public class ReactiveVersionTransformer {
   // ==================== Helper Methods ====================
 
   /**
-   * Chains two Multi pipelines using a PipedInputStream/PipedOutputStream pair.
-   * The upstream Multi writes to a pipe, and the downstream Multi reads from it.
-   * This enables true streaming between converters without buffering everything in memory.
-   *
-   * <p>Threading model:
-   * <ul>
-   *   <li>Upstream subscription runs on the caller's thread (or blocking executor if configured)</li>
-   *   <li>Pipe reader runs on a separate thread to avoid deadlock</li>
-   *   <li>Downstream processing runs on the pipe reader thread</li>
-   * </ul>
-   *
-   * <p>Resource cleanup is guaranteed in all cases:
-   * <ul>
-   *   <li>Normal completion</li>
-   *   <li>Error during processing</li>
-   *   <li>Downstream cancellation</li>
-   *   <li>Executor failure to start</li>
-   * </ul>
-   *
-   * @param upstream the upstream Multi producing byte arrays
-   * @param downstreamFactory factory that creates the downstream Multi from the piped input
-   * @return a Multi that streams data from upstream through downstream
+   * XML 2.0 to XML 1.2. Runs on the thread of its caller: a second thread per conversion could use up the
+   * executor, and then every running conversion waits for a thread that never gets free.
    */
-  private Multi<byte[]> chainMultiToMulti(
-      Multi<byte[]> upstream,
-      Function<Multi<byte[]>, Multi<byte[]>> downstreamFactory) {
-
-    // Use holders for resources so they can be accessed in cleanup
-    final PipedOutputStream[] pipedOutHolder = new PipedOutputStream[1];
-    final PipedInputStream[] pipedInHolder = new PipedInputStream[1];
-
-    return Multi.createFrom().<byte[]>emitter(emitter -> {
-      try {
-        pipedOutHolder[0] = new PipedOutputStream();
-        pipedInHolder[0] = new PipedInputStream(pipedOutHolder[0], bufferSize);
-
-        final PipedOutputStream pipedOut = pipedOutHolder[0];
-        final PipedInputStream pipedIn = pipedInHolder[0];
-
-        // Get executor for the pipe reader thread
-        Executor executor = blockingExecutor.orElse(Infrastructure.getDefaultWorkerPool());
-
-        // Start pipe reader on a separate thread to avoid deadlock
-        executor.execute(() -> {
-          try {
-            // Create the input Multi that reads from the pipe
-            Multi<byte[]> pipeReader = Multi.createFrom().generator(
-                () -> pipedIn,
-                (inputStream, emitterInner) -> {
-                  byte[] buffer = new byte[bufferSize];
-                  try {
-                    int bytesRead = inputStream.read(buffer);
-                    if (bytesRead == -1) {
-                      emitterInner.complete();
-                    } else {
-                      byte[] chunk = new byte[bytesRead];
-                      System.arraycopy(buffer, 0, chunk, 0, bytesRead);
-                      emitterInner.emit(chunk);
-                    }
-                  } catch (IOException e) {
-                    emitterInner.fail(e);
-                  }
-                  return inputStream;
-                });
-
-            // Apply the downstream transformation and forward results
-            Multi<byte[]> downstream = downstreamFactory.apply(pipeReader);
-
-            downstream.subscribe().with(
-                emitter::emit,
-                error -> {
-                  closeQuietly(pipedIn);
-                  emitter.fail(error);
-                },
-                () -> {
-                  closeQuietly(pipedIn);
-                  emitter.complete();
-                });
-
-          } catch (Exception e) {
-            closeQuietly(pipedIn);
-            emitter.fail(e);
-          }
-        });
-
-        // Subscribe to upstream and write to pipe
-        upstream.subscribe().with(
-            bytes -> {
-              try {
-                pipedOut.write(bytes);
-                pipedOut.flush();  // Ensure data is available for reader
-              } catch (IOException e) {
-                emitter.fail(e);
-              }
-            },
-            error -> {
-              closeQuietly(pipedOut);
-              emitter.fail(error);
-            },
-            () -> {
-              closeQuietly(pipedOut);
-            });
-
-      } catch (IOException e) {
-        // Cleanup on initialization failure
-        closeQuietly(pipedOutHolder[0]);
-        closeQuietly(pipedInHolder[0]);
-        emitter.fail(e);
-      }
-    }).onCancellation().invoke(() -> {
-      // Cleanup on downstream cancellation
-      closeQuietly(pipedOutHolder[0]);
-      closeQuietly(pipedInHolder[0]);
+  private Multi<byte[]> toXml12(Multi<byte[]> xml20, Conversion conversion) {
+    return Multi.createFrom().deferred(() -> {
+      // A failure of the first part is reported as it is, without the wrapping of the second part
+      final AtomicReference<Throwable> xml20Failure = new AtomicReference<>();
+      return xmlVersionTransformer.transform(
+              ReactiveConversionSource.fromMulti(
+                  xml20.onFailure().invoke(xml20Failure::set).onItem().transform(ByteBuffer::wrap)),
+              Conversion.builder()
+                  .generateGS1CompliantDocument(conversion.generateGS1CompliantDocument().orElse(null))
+                  .fromMediaType(null)
+                  .fromVersion(EPCISVersion.VERSION_2_0_0)
+                  .toVersion(EPCISVersion.VERSION_1_2_0)
+                  .build())
+          .onFailure().transform(failure -> Optional.ofNullable(xml20Failure.get()).orElse(failure));
     });
-  }
-
-  /**
-   * Closes a Closeable resource quietly, ignoring any exceptions.
-   */
-  private static void closeQuietly(Closeable closeable) {
-    if (closeable != null) {
-      try {
-        closeable.close();
-      } catch (IOException ignored) {
-        // Ignore - cleanup should be silent
-      }
-    }
   }
 
   // ==================== Builder ====================

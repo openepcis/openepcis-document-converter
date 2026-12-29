@@ -30,7 +30,6 @@ import io.openepcis.model.epcis.util.ConversionNamespaceContext;
 import io.openepcis.model.epcis.util.NamespaceContextUnmarshallerListener;
 import io.openepcis.model.epcis.util.EPCISNamespacePrefixMapper;
 import io.smallrye.mutiny.Multi;
-import io.smallrye.mutiny.subscription.MultiEmitter;
 import jakarta.xml.bind.JAXBContext;
 import jakarta.xml.bind.JAXBException;
 import jakarta.xml.bind.Unmarshaller;
@@ -39,11 +38,9 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.Flow;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import javax.xml.stream.XMLInputFactory;
-import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
 import org.eclipse.persistence.jaxb.JAXBContextProperties;
 
@@ -51,21 +48,16 @@ import org.eclipse.persistence.jaxb.JAXBContextProperties;
  * Reactive XML to JSON-LD converter.
  *
  * <p><strong>Important Threading Note:</strong> StAX XML parsing is inherently blocking.
- * This converter buffers the entire XML document into memory before parsing begins.
  * When using in Quarkus or other async runtimes, configure a blocking executor via
  * {@link ReactiveVersionTransformer.Builder#blockingExecutor(java.util.concurrent.Executor)}
  * to avoid EventLoop starvation.
  *
- * <p><strong>Memory Usage:</strong> The entire XML document is buffered in memory before
- * conversion. For documents larger than 100MB, consider alternative approaches or ensure
- * sufficient heap space.
+ * <p><strong>Memory Usage:</strong> An {@code InputStream} or {@code byte[]} source is converted event
+ * by event, each one when downstream asks for it. Any other publisher is collected before parsing.
  *
  * <p><strong>Architecture:</strong>
  * <pre>
- * Flow.Publisher&lt;ByteBuffer&gt; (XML input)
- *         |
- *         v
- * ByteArrayOutputStream (full document buffering)
+ * ReactiveConversionSource (XML input)
  *         |
  *         v
  * StAX XMLStreamReader (blocking)
@@ -165,22 +157,8 @@ public class ReactiveXmlToJsonConverter {
     // This replaces the ThreadLocal singleton to avoid thread-switching issues
     final ConversionNamespaceContext nsContext = new ConversionNamespaceContext();
 
-    // Collect all bytes first (StAX needs complete document), then convert
-    return source.toMulti()
-        .onItem().transform(buffer -> {
-          byte[] bytes = new byte[buffer.remaining()];
-          buffer.get(bytes);
-          return bytes;
-        })
-        .collect().in(ByteArrayOutputStream::new, (baos, bytes) -> {
-          try {
-            baos.write(bytes);
-          } catch (IOException e) {
-            throw new UncheckedIOException(e);
-          }
-        })
-        .onItem().transformToMulti(baos ->
-            Multi.createFrom().emitter(emitter -> convertFromBytes(baos.toByteArray(), emitter, nsContext)));
+    return XmlStepReader.read(source, XML_INPUT_FACTORY,
+        () -> new JsonDocumentStep(nsContext), "XML to JSON conversion failed");
   }
 
   /**
@@ -206,22 +184,8 @@ public class ReactiveXmlToJsonConverter {
     // Create conversion-scoped namespace context - captured by lambdas below
     final ConversionNamespaceContext nsContext = new ConversionNamespaceContext();
 
-    // Collect all bytes first (StAX needs complete document), then parse events
-    return source.toMulti()
-        .onItem().transform(buffer -> {
-          byte[] bytes = new byte[buffer.remaining()];
-          buffer.get(bytes);
-          return bytes;
-        })
-        .collect().in(ByteArrayOutputStream::new, (baos, bytes) -> {
-          try {
-            baos.write(bytes);
-          } catch (IOException e) {
-            throw new UncheckedIOException(e);
-          }
-        })
-        .onItem().transformToMulti(baos ->
-            Multi.createFrom().emitter(emitter -> parseEvents(baos.toByteArray(), emitter, nsContext)));
+    return XmlStepReader.read(source, XML_INPUT_FACTORY,
+        () -> new EventStep(nsContext), "XML event parsing failed");
   }
 
   /**
@@ -236,30 +200,41 @@ public class ReactiveXmlToJsonConverter {
 
   // ==================== Internal Methods ====================
 
-  private void convertFromBytes(byte[] xmlBytes, MultiEmitter<? super byte[]> emitter,
-                                ConversionNamespaceContext nsContext) {
-    XMLStreamReader reader = null;
-    try (InputStream is = new ByteArrayInputStream(xmlBytes)) {
-      reader = XML_INPUT_FACTORY.createXMLStreamReader(is);
+  private Unmarshaller newUnmarshaller(ConversionNamespaceContext nsContext) {
+    try {
       Unmarshaller unmarshaller = jaxbContext.createUnmarshaller();
       // Inject namespace context into CustomExtensionAdapter for ILMD inline namespace discovery
       unmarshaller.setAdapter(CustomExtensionAdapter.class, new CustomExtensionAdapter(nsContext));
       unmarshaller.setListener(new NamespaceContextUnmarshallerListener(nsContext));
+      return unmarshaller;
+    } catch (JAXBException e) {
+      throw new FormatConverterException("Failed to create the unmarshaller", e);
+    }
+  }
 
-      Map<String, String> contextAttributes = new HashMap<>();
-      AtomicInteger sequenceInEventList = new AtomicInteger(0);
-      AtomicBoolean headerEmitted = new AtomicBoolean(false);
+  /** Returns the JSON document in parts: header, one event at a time, footer. */
+  private final class JsonDocumentStep implements XmlStepReader.Step<byte[]> {
+    private final ConversionNamespaceContext nsContext;
+    private final Unmarshaller unmarshaller;
+    private final Map<String, String> contextAttributes = new HashMap<>();
+    private final AtomicInteger sequenceInEventList = new AtomicInteger(0);
+    private boolean headerEmitted;
+    private boolean footerEmitted;
 
-      // Local state for query document tracking
-      boolean documentTypeDetected = false;
-      boolean isEPCISDocument = true;
-      String subscriptionID = null;
-      String queryName = null;
+    // State for query document tracking
+    private boolean documentTypeDetected;
+    private boolean isEPCISDocument = true;
+    private String subscriptionID;
+    private String queryName;
 
-      // Process XML
-      reader.next();
+    private JsonDocumentStep(ConversionNamespaceContext nsContext) {
+      this.nsContext = nsContext;
+      this.unmarshaller = newUnmarshaller(nsContext);
+    }
 
-      while (reader.hasNext()) {
+    @Override
+    public byte[] next(XMLStreamReader reader) throws Exception {
+      while (!footerEmitted && reader.hasNext()) {
         if (reader.isStartElement()) {
           String name = reader.getLocalName();
 
@@ -274,9 +249,10 @@ public class ReactiveXmlToJsonConverter {
             prepareNamespaces(reader, nsContext);
             prepareContextAttributes(contextAttributes, reader);
 
-            // For EPCISDocument: emit header immediately (same as before)
-            if (isEPCISDocument && !headerEmitted.getAndSet(true)) {
-              emitter.emit(buildJsonHeader(contextAttributes, nsContext, true, null, null));
+            // For EPCISDocument: emit header immediately, the next call goes on from this element
+            if (isEPCISDocument && !headerEmitted) {
+              headerEmitted = true;
+              return buildJsonHeader(contextAttributes, nsContext, true, null, null);
             }
           }
 
@@ -288,13 +264,11 @@ public class ReactiveXmlToJsonConverter {
             } else if (name.equalsIgnoreCase(EPCIS.QUERY_NAME)) {
               queryName = reader.getElementText();
               continue;
-            } else if (name.equalsIgnoreCase(EPCIS.RESULTS_BODY)
-                       || name.equalsIgnoreCase(EPCIS.RESULTS_BODY_IN_CAMEL_CASE)) {
+            } else if ((name.equalsIgnoreCase(EPCIS.RESULTS_BODY)
+                       || name.equalsIgnoreCase(EPCIS.RESULTS_BODY_IN_CAMEL_CASE)) && !headerEmitted) {
               // Emit header at resultsBody — after subscriptionID/queryName are captured
-              if (!headerEmitted.getAndSet(true)) {
-                emitter.emit(buildJsonHeader(contextAttributes, nsContext,
-                    false, subscriptionID, queryName));
-              }
+              headerEmitted = true;
+              return buildJsonHeader(contextAttributes, nsContext, false, subscriptionID, queryName);
             }
           }
 
@@ -312,54 +286,34 @@ public class ReactiveXmlToJsonConverter {
               event = applyEventMapper(sequenceInEventList, event, nsContext);
 
               // Convert to JSON (with event-level @context if namespaces were discovered)
-              byte[] jsonBytes = serializeEvent(event, isFirstEvent, nsContext);
-              emitter.emit(jsonBytes);
+              return serializeEvent(event, isFirstEvent, nsContext);
             }
             continue;
           }
-        } else if (reader.isEndElement()) {
-          String name = reader.getLocalName();
-          if (name.equalsIgnoreCase(EPCIS.EPCIS_DOCUMENT)
-              || name.equalsIgnoreCase(EPCIS.EPCIS_QUERY_DOCUMENT)) {
-            // Emit footer
-            emitter.emit(buildJsonFooter(isEPCISDocument));
-            break;
-          }
+        } else if (reader.isEndElement() && isDocumentElement(reader.getLocalName())) {
+          footerEmitted = true;
+          return buildJsonFooter(isEPCISDocument);
         }
 
         reader.next();
       }
-
-      emitter.complete();
-
-    } catch (Exception e) {
-      emitter.fail(new FormatConverterException("XML to JSON conversion failed", e));
-    } finally {
-      // Always close the XMLStreamReader
-      if (reader != null) {
-        try {
-          reader.close();
-        } catch (XMLStreamException ignored) {
-          // Best effort cleanup
-        }
-      }
+      return null;
     }
   }
 
-  private void parseEvents(byte[] xmlBytes, MultiEmitter<? super EPCISEvent> emitter,
-                           ConversionNamespaceContext nsContext) {
-    XMLStreamReader reader = null;
-    try (InputStream is = new ByteArrayInputStream(xmlBytes)) {
-      reader = XML_INPUT_FACTORY.createXMLStreamReader(is);
-      Unmarshaller unmarshaller = jaxbContext.createUnmarshaller();
-      // Inject namespace context into CustomExtensionAdapter for ILMD inline namespace discovery
-      unmarshaller.setAdapter(CustomExtensionAdapter.class, new CustomExtensionAdapter(nsContext));
-      unmarshaller.setListener(new NamespaceContextUnmarshallerListener(nsContext));
+  /** Returns the events of the document one at a time. */
+  private final class EventStep implements XmlStepReader.Step<EPCISEvent> {
+    private final ConversionNamespaceContext nsContext;
+    private final Unmarshaller unmarshaller;
+    private final AtomicInteger sequenceInEventList = new AtomicInteger(0);
 
-      AtomicInteger sequenceInEventList = new AtomicInteger(0);
+    private EventStep(ConversionNamespaceContext nsContext) {
+      this.nsContext = nsContext;
+      this.unmarshaller = newUnmarshaller(nsContext);
+    }
 
-      reader.next();
-
+    @Override
+    public EPCISEvent next(XMLStreamReader reader) throws Exception {
       while (reader.hasNext()) {
         if (reader.isStartElement()) {
           String name = reader.getLocalName();
@@ -373,40 +327,24 @@ public class ReactiveXmlToJsonConverter {
             prepareEventNamespaces(reader, nsContext);
             Object event = unmarshallEvent(reader, unmarshaller, nsContext);
 
-            if (event != null) {
-              event = applyEventMapper(sequenceInEventList, event, nsContext);
-
-              if (event instanceof EPCISEvent) {
-                emitter.emit((EPCISEvent) event);
-              }
+            if (event != null
+                && applyEventMapper(sequenceInEventList, event, nsContext) instanceof EPCISEvent mapped) {
+              return mapped;
             }
             continue;
           }
-        } else if (reader.isEndElement()) {
-          String name = reader.getLocalName();
-          if (name.equalsIgnoreCase(EPCIS.EPCIS_DOCUMENT)
-              || name.equalsIgnoreCase(EPCIS.EPCIS_QUERY_DOCUMENT)) {
-            break;
-          }
+        } else if (reader.isEndElement() && isDocumentElement(reader.getLocalName())) {
+          return null;
         }
 
         reader.next();
       }
-
-      emitter.complete();
-
-    } catch (Exception e) {
-      emitter.fail(new FormatConverterException("XML event parsing failed", e));
-    } finally {
-      // Always close the XMLStreamReader
-      if (reader != null) {
-        try {
-          reader.close();
-        } catch (XMLStreamException ignored) {
-          // Best effort cleanup
-        }
-      }
+      return null;
     }
+  }
+
+  private static boolean isDocumentElement(String name) {
+    return name.equalsIgnoreCase(EPCIS.EPCIS_DOCUMENT) || name.equalsIgnoreCase(EPCIS.EPCIS_QUERY_DOCUMENT);
   }
 
   private Object unmarshallEvent(XMLStreamReader reader, Unmarshaller unmarshaller,

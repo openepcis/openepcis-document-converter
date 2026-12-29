@@ -17,6 +17,7 @@ package io.openepcis.converter.reactive;
 
 import io.openepcis.reactive.util.NettyBufferSupport;
 import io.smallrye.mutiny.Multi;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.System.Logger;
@@ -27,6 +28,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.Flow;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 
 /**
  * Abstraction for reactive input sources in EPCIS document conversion pipelines.
@@ -82,16 +84,27 @@ public final class ReactiveConversionSource {
   private final Callable<Flow.Publisher<ByteBuffer>> retrySource;
   private final boolean isNettySource;
   private final Object originalNettyPublisher; // Store original for toNettyMulti()
+  private final Supplier<InputStream> blockingInput;
 
   private ReactiveConversionSource(
       Flow.Publisher<ByteBuffer> publisher,
       Callable<Flow.Publisher<ByteBuffer>> retrySource,
       boolean isNettySource,
       Object originalNettyPublisher) {
+    this(publisher, retrySource, isNettySource, originalNettyPublisher, null);
+  }
+
+  private ReactiveConversionSource(
+      Flow.Publisher<ByteBuffer> publisher,
+      Callable<Flow.Publisher<ByteBuffer>> retrySource,
+      boolean isNettySource,
+      Object originalNettyPublisher,
+      Supplier<InputStream> blockingInput) {
     this.publisher = Objects.requireNonNull(publisher, "Publisher cannot be null");
     this.retrySource = retrySource;
     this.isNettySource = isNettySource;
     this.originalNettyPublisher = originalNettyPublisher;
+    this.blockingInput = blockingInput;
   }
 
   // ==================== Factory Methods: Flow.Publisher<ByteBuffer> ====================
@@ -265,7 +278,7 @@ public final class ReactiveConversionSource {
     }
     return new ReactiveConversionSource(
         createInputStreamPublisher(inputStream, bufferSize),
-        null, false, null);
+        null, false, null, () -> inputStream);
   }
 
   /**
@@ -310,7 +323,7 @@ public final class ReactiveConversionSource {
 
     return new ReactiveConversionSource(
         createInputStreamPublisher(inputStream, bufferSize),
-        retryPublisher, false, null);
+        retryPublisher, false, null, () -> inputStream);
   }
 
   // ==================== Factory Methods: byte[] ====================
@@ -326,7 +339,8 @@ public final class ReactiveConversionSource {
    */
   public static ReactiveConversionSource fromBytes(byte[] bytes) {
     Objects.requireNonNull(bytes, "Bytes array cannot be null");
-    return new ReactiveConversionSource(createBytesPublisher(bytes), null, false, null);
+    return new ReactiveConversionSource(createBytesPublisher(bytes), null, false, null,
+        () -> new ByteArrayInputStream(bytes));
   }
 
   /**
@@ -341,7 +355,8 @@ public final class ReactiveConversionSource {
     Objects.requireNonNull(bytes, "Bytes array cannot be null");
     Callable<Flow.Publisher<ByteBuffer>> retryPublisher = retryBytes == null ? null
         : () -> createBytesPublisher(retryBytes.call());
-    return new ReactiveConversionSource(createBytesPublisher(bytes), retryPublisher, false, null);
+    return new ReactiveConversionSource(createBytesPublisher(bytes), retryPublisher, false, null,
+        () -> new ByteArrayInputStream(bytes));
   }
 
   // ==================== Accessors ====================
@@ -362,6 +377,13 @@ public final class ReactiveConversionSource {
    */
   public Multi<ByteBuffer> toMulti() {
     return Multi.createFrom().publisher(publisher);
+  }
+
+  /**
+   * The input for a parser that has to block, or null when the source is a real publisher.
+   */
+  Supplier<InputStream> blockingInput() {
+    return blockingInput;
   }
 
   /**

@@ -24,7 +24,6 @@ import java.util.concurrent.Flow;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Backpressure-aware bridge from {@link Flow.Publisher}&lt;ByteBuffer&gt; to {@link InputStream}.
@@ -41,10 +40,7 @@ public final class PublisherInputStream extends InputStream
   private static final Logger LOG = System.getLogger(PublisherInputStream.class.getName());
   private static final Object END = new Object();
 
-  /**
-   * Prefetch count - how many chunks to request ahead. This allows the publisher to send data
-   * without waiting for consumer. Using unbounded queue since we control demand via prefetch.
-   */
+  /** Chunks the publisher may send ahead of the reader. The queue never holds more than this. */
   private static final int PREFETCH = 16;
 
   /**
@@ -53,15 +49,13 @@ public final class PublisherInputStream extends InputStream
    */
   private static final int QUEUE_POLL_TIMEOUT_MINUTES = 5;
 
-  // Unbounded queue - backpressure is controlled via subscription.request(n)
+  // Bounded by demand: at most PREFETCH chunks are requested and not yet read
   private final LinkedBlockingQueue<Object> queue = new LinkedBlockingQueue<>();
   private volatile Flow.Subscription subscription;
   private volatile boolean closed;
 
-  /**
-   * Tracks outstanding requests to the publisher. We request more when this drops below PREFETCH/2.
-   */
-  private final AtomicInteger pendingRequests = new AtomicInteger(0);
+  /** Chunks taken from the queue since the last request. Used by the reading thread only. */
+  private int consumed;
 
   private byte[] current;
   private int idx;
@@ -99,47 +93,21 @@ public final class PublisherInputStream extends InputStream
         Level.TRACE,
         () -> "PublisherInputStream subscribed, requesting initial " + PREFETCH + " items");
     this.subscription = s;
-    pendingRequests.set(PREFETCH);
     s.request(PREFETCH);
   }
 
   @Override
   public void onNext(ByteBuffer bb) {
-    // Decrement pending count - this item was delivered
-    int currentPending = pendingRequests.decrementAndGet();
-
-    // Only allocate byte array if buffer has data
-    if (bb.hasRemaining()) {
-      byte[] b = new byte[bb.remaining()];
-      bb.get(b);
-      chunksReceived++;
-      totalBytesReceived += b.length;
-      final long chunks = chunksReceived;
-      final long total = totalBytesReceived;
-      final int len = b.length;
-      LOG.log(
-          Level.TRACE,
-          () ->
-              "Received chunk #"
-                  + chunks
-                  + ": "
-                  + len
-                  + " bytes (total: "
-                  + total
-                  + " bytes, pending: "
-                  + currentPending
-                  + ")");
-
-      // Non-blocking offer - queue is unbounded, so this always succeeds
-      queue.offer(b);
-    } else {
-      LOG.log(Level.TRACE, () -> "Received empty buffer (pending: " + currentPending + ")");
+    byte[] b = new byte[bb.remaining()];
+    bb.get(b);
+    chunksReceived++;
+    totalBytesReceived += b.length;
+    // An empty chunk is queued too, the reader counts it and asks for the next one
+    queue.offer(b);
+    if (closed) {
+      queue.clear();
+      queue.offer(END);
     }
-
-    // Request more HERE when pending is low - don't wait for consumer!
-    // This prevents deadlock where consumer is blocked on queue.take()
-    // and publisher has no outstanding requests.
-    maybeRequestMore();
   }
 
   @Override
@@ -182,53 +150,30 @@ public final class PublisherInputStream extends InputStream
   }
 
   /**
-   * Request more data from publisher if pending requests are low. Called from both onNext()
-   * (publisher thread) and ensureBuffer() (consumer thread).
-   *
-   * <p>Uses getAndUpdate for atomic read-modify-write to prevent race conditions where a failed CAS
-   * would silently skip requesting more data, potentially causing deadlock.
+   * Asks for more only after the reader has taken chunks. At least half of PREFETCH is always queued or
+   * requested, so the reader never waits for a chunk nobody asked for.
    */
-  private void maybeRequestMore() {
-    Flow.Subscription s = this.subscription;
-    if (s != null && !closed) {
-      // Atomically update pendingRequests: if below threshold, reset to PREFETCH
-      // getAndUpdate guarantees we see the actual old value and make the correct decision
-      int oldPending =
-          pendingRequests.getAndUpdate(pending -> pending < PREFETCH / 2 ? PREFETCH : pending);
-
-      // Only request if we actually updated (old value was below threshold)
-      if (oldPending < PREFETCH / 2) {
-        int toRequest = PREFETCH - oldPending;
-        LOG.log(
-            Level.TRACE,
-            () ->
-                "Requesting "
-                    + toRequest
-                    + " more items (was "
-                    + oldPending
-                    + " pending)");
-        try {
-          s.request(toRequest);
-        } catch (RejectedExecutionException e) {
-          LOG.log(Level.TRACE, "Executor shutting down, closing stream gracefully");
-          close();
-        }
-      }
+  private void requestMore() {
+    if (++consumed < PREFETCH / 2) {
+      return;
+    }
+    final int toRequest = consumed;
+    consumed = 0;
+    try {
+      subscription.request(toRequest);
+    } catch (RejectedExecutionException e) {
+      LOG.log(Level.TRACE, "Executor shutting down, closing stream gracefully");
+      close();
     }
   }
 
   private byte[] ensureBuffer() throws IOException {
     while (!closed && (current == null || idx >= current.length)) {
-      // Request more data from publisher before blocking on queue
-      maybeRequestMore();
-
       LOG.log(
           Level.TRACE,
           () ->
               "ensureBuffer waiting on queue.poll() - queue size: "
-                  + queue.size()
-                  + ", pending: "
-                  + pendingRequests.get());
+                  + queue.size());
       Object item;
       try {
         // Use poll with timeout to prevent indefinite hangs
@@ -247,9 +192,7 @@ public final class PublisherInputStream extends InputStream
                       + " bytes in "
                       + chunksReceived
                       + " chunks so far. Queue size: "
-                      + queue.size()
-                      + ", pending requests: "
-                      + pendingRequests.get());
+                      + queue.size());
           throw new IOException(
               "Timed out waiting for data from publisher after "
                   + QUEUE_POLL_TIMEOUT_MINUTES
@@ -265,11 +208,16 @@ public final class PublisherInputStream extends InputStream
         queue.offer(END);
         return null;
       }
-      if (item instanceof Throwable t) throw new IOException("Upstream error", t);
+      if (item instanceof Throwable t) {
+        // Kept for the next read, which must fail too instead of waiting
+        queue.offer(t);
+        throw new IOException("Upstream error", t);
+      }
       current = (byte[]) item;
       idx = 0;
+      requestMore();
     }
-    return current;
+    return closed ? null : current;
   }
 
   @Override
@@ -303,5 +251,7 @@ public final class PublisherInputStream extends InputStream
     Flow.Subscription s = this.subscription;
     if (s != null) s.cancel();
     queue.clear();
+    // Wakes up a reader that is still waiting
+    queue.offer(END);
   }
 }

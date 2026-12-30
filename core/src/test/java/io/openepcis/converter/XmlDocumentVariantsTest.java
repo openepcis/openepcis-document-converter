@@ -38,6 +38,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.w3c.dom.Document;
+import org.w3c.dom.Node;
 
 /** Different spellings of the same XML document must convert to the same result. */
 class XmlDocumentVariantsTest {
@@ -92,6 +93,36 @@ class XmlDocumentVariantsTest {
       assertEquals(
           1, xml(document, target).getElementsByTagNameNS(EXTENSION_NAMESPACE, "note").getLength());
     }
+  }
+
+  /** EPCIS 1.2 has eventID and errorDeclaration in baseExtension, 2.0 directly in the event. */
+  @Test
+  void eventIdAndErrorDeclarationOfVersion12AreLikeInVersion20() throws Exception {
+    final String fields =
+        "<eventID>urn:uuid:1</eventID><errorDeclaration><declarationTime>2025-01-02T10:00:00Z</declarationTime>"
+            + "<reason>urn:epcglobal:cbv:er:incorrect_data</reason><correctiveEventIDs>"
+            + "<correctiveEventID>urn:uuid:2</correctiveEventID></correctiveEventIDs>"
+            + "<x:why>typo</x:why></errorDeclaration>";
+    final String after = "</eventTimeZoneOffset>";
+    final String document12 = document("1.2", "epcis",
+        event("1.2", DECLARATION).replace(after, after + "<baseExtension>" + fields + "</baseExtension>"));
+    final String document20 = document("2.0", "epcis",
+        event("2.0", DECLARATION).replace(after, after + fields));
+
+    final JsonNode event = json(document12).at("/epcisBody/eventList/0");
+    assertEquals("urn:uuid:1", event.path("eventID").asText());
+    assertEquals("incorrect_data", event.at("/errorDeclaration/reason").asText());
+    assertEquals("urn:uuid:2", event.at("/errorDeclaration/correctiveEventIDs/0").asText());
+    assertEquals(json(document20).at("/epcisBody/eventList"), json(document12).at("/epcisBody/eventList"));
+
+    // the XSD expects them right after eventTimeZoneOffset
+    final Document xml20 = xml(document12, EPCISVersion.VERSION_2_0_0);
+    assertEquals("eventTimeZoneOffset", elementBefore(xml20, "eventID"));
+    assertEquals("eventID", elementBefore(xml20, "errorDeclaration"));
+
+    final Document xml12 = xml(document12, EPCISVersion.VERSION_1_2_0);
+    assertEquals("baseExtension", parentOf(xml12, "eventID"));
+    assertEquals("baseExtension", parentOf(xml12, "errorDeclaration"));
   }
 
   @ParameterizedTest(name = "starts with {0}")
@@ -172,6 +203,14 @@ class XmlDocumentVariantsTest {
 
   private static String parentOf(final Document document, final String element) {
     return document.getElementsByTagName(element).item(0).getParentNode().getNodeName();
+  }
+
+  private static String elementBefore(final Document document, final String element) {
+    Node node = document.getElementsByTagName(element).item(0).getPreviousSibling();
+    while (node.getNodeType() != Node.ELEMENT_NODE) {
+      node = node.getPreviousSibling();
+    }
+    return node.getNodeName();
   }
 
   private JsonNode json(final String document) throws IOException {

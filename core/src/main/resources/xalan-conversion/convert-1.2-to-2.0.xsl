@@ -115,6 +115,11 @@
                   match="EPCISBody|EventList|ObjectEvent|AggregationEvent|TransformationEvent|TransactionEvent|AssociationEvent|extension">
     </xsl:template>
 
+    <!-- eventID and errorDeclaration are written by convert-EPCISEvent, keep only what else is in baseExtension -->
+    <xsl:template mode="copy-nodes" match="baseExtension">
+        <xsl:apply-templates mode="copy-nodes" select="*[not(name()='eventID' or name()='errorDeclaration')]"/>
+    </xsl:template>
+
     <!-- convert EPCISEvent base type elements -->
     <xsl:template name="convert-EPCISEvent">
         <xsl:apply-templates mode="copy-nodes" select="eventTime"/>
@@ -122,6 +127,8 @@
             <xsl:apply-templates mode="copy-nodes" select="recordTime"/>
         </xsl:if>
         <xsl:apply-templates mode="copy-nodes" select="eventTimeZoneOffset"/>
+        <!-- EPCIS 1.2 has both in baseExtension, 2.0 has them here -->
+        <xsl:apply-templates mode="copy-nodes" select="baseExtension/eventID|baseExtension/errorDeclaration"/>
         <xsl:if test="eventID or errorDeclaration">
             <baseExtension>
                 <xsl:apply-templates mode="copy-nodes" select="eventID"/>

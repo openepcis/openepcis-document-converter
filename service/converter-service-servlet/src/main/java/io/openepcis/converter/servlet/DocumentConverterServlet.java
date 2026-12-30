@@ -120,10 +120,7 @@ public class DocumentConverterServlet extends HttpServlet {
     // Wrap in BufferedInputStream to support mark/reset for version detection
     final BufferedInputStream bufferedInput = new BufferedInputStream(req.getInputStream(), 1024 * 1024);
 
-    // Detect fromVersion: JSON-LD is always 2.0, XML needs version detection
-    final EPCISVersion fromVersion = EPCISFormat.JSON_LD.equals(from)
-        ? EPCISVersion.VERSION_2_0_0
-        : versionTransformer.versionDetector(bufferedInput);
+    final EPCISVersion fromVersion = versionTransformer.versionDetector(bufferedInput);
 
     // Build conversion with detected fromVersion
     final Conversion conversion = Conversion.builder()

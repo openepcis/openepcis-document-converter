@@ -89,7 +89,9 @@ class JsonToXmlTest {
 
         final byte[] result;
         try (InputStream in = new ByteArrayInputStream(noType.getBytes(StandardCharsets.UTF_8));
-             InputStream out = new VersionTransformer().convert(in, conversionBuilder)) {
+             // The version is given, without it the document is refused before the header scan
+             InputStream out = new VersionTransformer().convert(in, b -> b.fromMediaType(EPCISFormat.JSON_LD)
+                     .fromVersion(EPCISVersion.VERSION_2_0_0).toMediaType(EPCISFormat.XML).toVersion(EPCISVersion.VERSION_2_0_0))) {
             result = out.readAllBytes();
         }
 

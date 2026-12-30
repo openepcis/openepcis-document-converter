@@ -15,7 +15,9 @@
  */
 package com.io.openepcis.version;
 
+import io.openepcis.constants.EPCISFormat;
 import io.openepcis.constants.EPCISVersion;
+import io.openepcis.converter.Conversion;
 import io.openepcis.converter.VersionTransformer;
 import io.openepcis.converter.exception.FormatConverterException;
 import io.openepcis.resources.util.Commons;
@@ -24,8 +26,10 @@ import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -86,7 +90,7 @@ public class VersionDetectorTest {
   }
 
   @ParameterizedTest(name = "JSON schemaVersion {0}")
-  @CsvSource({"2.0,VERSION_2_0_0", "2.0.1,VERSION_2_0_1", "2.1,VERSION_2_1_0", "2.1.0,VERSION_2_1_0"})
+  @CsvSource({"2.0,VERSION_2_0_0", "2.1,VERSION_2_1_0"})
   void jsonSchemaVersion(final String schemaVersion, final EPCISVersion expected) throws IOException {
     Assertions.assertEquals(expected, detect(JSON.formatted(schemaVersion)));
   }
@@ -98,6 +102,61 @@ public class VersionDetectorTest {
     final String xml = XML.formatted(schemaVersion);
     final FormatConverterException error = Assertions.assertThrows(FormatConverterException.class, () -> detect(xml));
     Assertions.assertTrue(error.getMessage().contains("unsupported EPCIS document version " + schemaVersion));
+  }
+
+  @ParameterizedTest(name = "JSON schemaVersion {0} is not supported")
+  @ValueSource(strings = {"1.2", "2.0.1", "2.0a", "2.1.0", "3.0"})
+  void unsupportedJsonSchemaVersion(final String schemaVersion) {
+    assertRefused(JSON.formatted(schemaVersion), "unsupported EPCIS document version " + schemaVersion);
+  }
+
+  @ParameterizedTest(name = "{0} without schemaVersion")
+  @ValueSource(strings = {"EPCISDocument", "EPCISQueryDocument"})
+  void documentWithoutSchemaVersion(final String type) {
+    assertRefused("{\"type\": \"" + type + "\", \"epcisBody\": {}}", "Unable to detect EPCIS schemaVersion");
+    assertRefused("<epcis:" + type + " xmlns:epcis=\"urn:epcglobal:epcis:xsd:2\"/>", "Unable to detect EPCIS schemaVersion");
+  }
+
+  @ParameterizedTest(name = "{0} without document")
+  @ValueSource(strings = {"{\"action\": \"OBSERVE\", \"type\": \"ObjectEvent\"}", "[{\"type\": \"ObjectEvent\"}]", "<ObjectEvent/>"})
+  void eventWithoutDocumentIsReadAsLiveVersion(final String event) throws IOException {
+    Assertions.assertEquals(EPCISVersion.DEFAULT.getDocumentVersion(), detect(event).getDocumentVersion());
+  }
+
+  @Test
+  void onlySchemaVersionOfTheJsonDocumentCounts() throws IOException {
+    final String document =
+        "{\"ex:schemaVersion\": \"9.9\", \"epcisBody\": {\"schemaVersion\": \"9.8\"}, \"schemaVersion\": \"2.1\"}";
+    Assertions.assertEquals(EPCISVersion.VERSION_2_1_0, detect(document));
+  }
+
+  @ParameterizedTest(name = "broken JSON: {0}")
+  @ValueSource(strings = {"{", "{\"type\": \"EPCISDocument\", oops", "{\"epcisBody\": {\"eventList\": [{}"})
+  void brokenJsonIsRefused(final String document) {
+    assertRefused(document, "the JSON is not valid");
+  }
+
+  @Test
+  void schemaVersionAfterTheFirstMegabyteIsRefused() {
+    assertRefused("{\"type\": \"EPCISDocument\", \"ex:text\": \"" + "a".repeat(1_100_000) + "\", \"schemaVersion\": \"2.0\"}",
+        "no schemaVersion in the first 1 MB");
+  }
+
+  // The detection and both ways to convert must refuse the document
+  private void assertRefused(final String document, final String message) {
+    final byte[] bytes = document.getBytes(StandardCharsets.UTF_8);
+    final Conversion conversion = Conversion.builder()
+        .fromMediaType(document.startsWith("<") ? EPCISFormat.XML : EPCISFormat.JSON_LD)
+        .toMediaType(EPCISFormat.JSON_LD)
+        .toVersion(EPCISVersion.VERSION_2_0_0)
+        .build();
+    for (final Executable call : List.<Executable>of(
+        () -> detect(document),
+        () -> versionTransformer.convert(new ByteArrayInputStream(bytes), conversion),
+        () -> versionTransformer.convertReactive(new ByteArrayInputStream(bytes), conversion))) {
+      final FormatConverterException error = Assertions.assertThrows(FormatConverterException.class, call);
+      Assertions.assertTrue(error.getMessage().contains(message), error.getMessage());
+    }
   }
 
   private EPCISVersion detect(final String document) throws IOException {

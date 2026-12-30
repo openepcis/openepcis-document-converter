@@ -136,8 +136,7 @@ public class VersionTransformer {
     final BufferedInputStream inputDocument = new BufferedInputStream(in, 1024 * 1024);
     EPCISVersion fromVersion;
     try{
-      // Checking if mediaType is JSON_LD, and detecting version conditionally
-      fromVersion = EPCISFormat.JSON_LD.equals(conversion.fromMediaType()) ? EPCISVersion.VERSION_2_0_0 : versionDetector(inputDocument, conversion);
+      fromVersion = versionDetector(inputDocument, conversion);
     }catch (Exception e){
         throw new FormatConverterException(e.getMessage(), e);
     }
@@ -194,23 +193,26 @@ public class VersionTransformer {
       return conversion.fromVersion();
     }
 
-    final String preScanVersion = AttributePreScanUtil.scanSchemaVersion(epcisDocument);
+    final boolean isJson = AttributePreScanUtil.isJson(epcisDocument);
+    String preScanVersion = isJson
+        ? AttributePreScanUtil.scanJsonSchemaVersion(epcisDocument)
+        : AttributePreScanUtil.scanSchemaVersion(epcisDocument);
+
+    // A bare event has no schemaVersion, so it is read as the live EPCIS version
+    if (preScanVersion.isEmpty() && AttributePreScanUtil.isBareXmlEvent(epcisDocument)) {
+      preScanVersion = EPCISVersion.DEFAULT.getDocumentVersion();
+    }
 
     if (preScanVersion.isEmpty()) {
-      // A bare event has no schemaVersion, so we assume 2.0.0 (lowest version with JSON support)
-      if (AttributePreScanUtil.isJson(epcisDocument) || AttributePreScanUtil.isBareXmlEvent(epcisDocument)) {
-        return EPCISVersion.VERSION_2_0_0;
-      }
-
       throw new FormatConverterException("Unable to detect EPCIS schemaVersion for given document, please check the document again");
     }
 
-    // XML allows only MAJOR.MINOR (1.2, 2.0, 2.1), JSON also 2.0.1
-    final boolean isJson = AttributePreScanUtil.isJson(epcisDocument);
-    return EPCISVersion.fromString(preScanVersion)
-        // refuses 2.0.1 and 2.1.0 in XML with the clear message that follows
-        .filter(version -> isJson || preScanVersion.equals(version.getDocumentVersion()))
-        .orElseThrow(() -> new FormatConverterException(String.format("Provided document contains unsupported EPCIS document version %s", preScanVersion)));
+    // Only MAJOR.MINOR is allowed: 1.2 (XML only), 2.0, 2.1
+    final String schemaVersion = preScanVersion;
+    return EPCISVersion.fromString(schemaVersion)
+        .filter(version -> schemaVersion.equals(version.getDocumentVersion()))
+        .filter(version -> !isJson || version.compareTo(EPCISVersion.VERSION_2_0_0) >= 0)
+        .orElseThrow(() -> new FormatConverterException(String.format("Provided document contains unsupported EPCIS document version %s", schemaVersion)));
   }
 
   /**
@@ -253,8 +255,7 @@ public class VersionTransformer {
     final BufferedInputStream inputDocument = new BufferedInputStream(in, 1024 * 1024);
     EPCISVersion fromVersion;
     try {
-      fromVersion = EPCISFormat.JSON_LD.equals(conversion.fromMediaType())
-          ? EPCISVersion.VERSION_2_0_0 : versionDetector(inputDocument, conversion);
+      fromVersion = versionDetector(inputDocument, conversion);
     } catch (Exception e) {
       throw new FormatConverterException(e.getMessage(), e);
     }

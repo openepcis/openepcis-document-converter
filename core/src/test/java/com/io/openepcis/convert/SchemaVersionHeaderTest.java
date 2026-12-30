@@ -56,7 +56,7 @@ class SchemaVersionHeaderTest {
 
     // JSON documents to XML 2.0
     @ParameterizedTest(name = "JSON schemaVersion {0} to XML 2.0")
-    @ValueSource(strings = {"2.0", "2.0.1"})
+    @ValueSource(strings = {"2.0", "2.1"})
     void jsonToXml20WritesDecimalSchemaVersion(final String jsonSchemaVersion) throws Exception {
         final String xml = convert(EPCIS_DOCUMENT_JSON.formatted(jsonSchemaVersion), EPCISFormat.JSON_LD, EPCISFormat.XML, EPCISVersion.VERSION_2_0_0);
         assertEquals("2.0", xmlSchemaVersion(xml));
@@ -64,7 +64,7 @@ class SchemaVersionHeaderTest {
 
     // JSON documents to XML 1.2
     @ParameterizedTest(name = "JSON schemaVersion {0} to XML 1.2")
-    @ValueSource(strings = {"2.0", "2.0.1"})
+    @ValueSource(strings = {"2.0", "2.1"})
     void jsonToXml12WritesDecimalSchemaVersion(final String jsonSchemaVersion) throws Exception {
         final String xml = convert(EPCIS_DOCUMENT_JSON.formatted(jsonSchemaVersion), EPCISFormat.JSON_LD, EPCISFormat.XML, EPCISVersion.VERSION_1_2_0);
         assertEquals("1.2", xmlSchemaVersion(xml));

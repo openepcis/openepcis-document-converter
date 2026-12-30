@@ -24,6 +24,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.openepcis.constants.EPCIS;
 import io.openepcis.constants.EPCISVersion;
+import io.openepcis.converter.AttributePreScanUtil;
 import io.openepcis.converter.collector.context.ContextProcessor;
 import io.openepcis.converter.exception.FormatConverterException;
 import io.openepcis.converter.util.IndentingXMLStreamWriter;
@@ -40,6 +41,8 @@ import io.smallrye.mutiny.Uni;
 import jakarta.xml.bind.JAXBContext;
 import jakarta.xml.bind.JAXBException;
 import jakarta.xml.bind.Marshaller;
+import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.StringReader;
@@ -614,10 +617,12 @@ public class ReactiveJsonToXmlConverter {
 
       return Multi.createFrom().publisher(publisher)
               .onItem().transform(node -> {
-                nodeSeen.set(true);
-                bareEvent.reset();
-                // a document, not a bare event: free the copy
                 try {
+                  if (!nodeSeen.getAndSet(true) && !isHeaderNode(node)) {
+                    requireBareEvent(bareEvent.toByteArray());
+                  }
+                  // the copy is not needed any more
+                  bareEvent.reset();
                   if (!headerWritten.get() && isHeaderNode(node)) {
                     headerWritten.set(true);
                     // prefixes for extension fields
@@ -646,6 +651,7 @@ public class ReactiveJsonToXmlConverter {
                     generator.close();                       // closes eventList and the objects the header opened
                     return List.of(out.toByteArray());
                   }
+                  requireBareEvent(bareEvent.toByteArray());
                   return List.of(mapBareEvent(bareEvent.toByteArray(), documentNsContext));
                 } catch (IOException e) {
                   throw new FormatConverterException("Failed to convert event to JSON-LD: " + e.getMessage(), e);
@@ -720,6 +726,14 @@ public class ReactiveJsonToXmlConverter {
         }
 
         generator.writeArrayFieldStart(EPCIS.EVENT_LIST_IN_CAMEL_CASE);
+    }
+
+    /** The publisher gives no header for a document with a missing header field, its events would lose their document. */
+    private static void requireBareEvent(byte[] input) throws IOException {
+        if (AttributePreScanUtil.hasEpcisBody(new BufferedInputStream(new ByteArrayInputStream(input)))) {
+            throw new FormatConverterException(
+                    "The JSON document is incomplete, required fields: " + String.join(", ", EPCIS.REQUIRED_DOCUMENT_FIELDS));
+        }
     }
 
     // A bare event is mapped like any other event; input that is not an event is returned unchanged

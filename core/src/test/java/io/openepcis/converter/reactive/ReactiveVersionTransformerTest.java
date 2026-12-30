@@ -21,10 +21,13 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.openepcis.constants.EPCISFormat;
 import io.openepcis.constants.EPCISVersion;
 import io.openepcis.converter.Conversion;
 import io.openepcis.converter.common.GS1FormatSupport;
+import io.openepcis.converter.exception.FormatConverterException;
 import io.openepcis.model.epcis.EPCISEvent;
 import io.openepcis.model.epcis.format.CBVFormat;
 import io.openepcis.model.epcis.format.EPCFormat;
@@ -41,6 +44,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /**
  * Unit tests for ReactiveVersionTransformer.
@@ -853,6 +858,38 @@ class ReactiveVersionTransformerTest {
 
     // no header, no mapper: still the plain byte copy
     assertArrayEquals(input, result.toByteArray());
+  }
+
+  // Without a header field the events would be written without their document
+  @ParameterizedTest(name = "without {0}, to {1}")
+  @CsvSource({"creationDate,VERSION_2_0_0", "creationDate,VERSION_2_1_0", "@context,VERSION_2_0_0", "@context,VERSION_2_1_0"})
+  void jsonToJsonRefusesAnIncompleteDocument(String missingField, EPCISVersion toVersion) throws Exception {
+    BiFunction<Object, List<Object>, Object> mapper =
+        GS1FormatSupport.createMapper(FormatPreference.getInstance(EPCFormat.Always_GS1_Digital_Link, CBVFormat.No_Preference));
+    Conversion conversion = Conversion.builder()
+        .fromMediaType(EPCISFormat.JSON_LD)
+        .fromVersion(EPCISVersion.VERSION_2_0_0)
+        .toMediaType(EPCISFormat.JSON_LD)
+        .toVersion(toVersion)
+        .build();
+    ObjectNode event = new ObjectMapper().createObjectNode().put("type", "ObjectEvent").put("action", "OBSERVE")
+        .put("eventTime", "2026-01-01T10:00:00Z").put("eventTimeZoneOffset", "+01:00");
+
+    for (int events = 0; events <= 2; events++) {
+      ObjectNode document = new ObjectMapper().createObjectNode()
+          .put("@context", EPCISVersion.VERSION_2_0_0.getJSONContext())
+          .put("type", "EPCISDocument").put("schemaVersion", "2.0").put("creationDate", "2026-01-01T10:00:00Z");
+      document.remove(missingField);
+      ArrayNode eventList = document.putObject("epcisBody").putArray("eventList");
+      for (int i = 0; i < events; i++) {
+        eventList.add(event);
+      }
+
+      Multi<byte[]> result = transformer.mapWith(mapper).convert(new ObjectMapper().writeValueAsBytes(document), conversion);
+      FormatConverterException error = assertThrows(FormatConverterException.class,
+          () -> result.collect().asList().await().atMost(java.time.Duration.ofSeconds(30)), events + " events");
+      assertTrue(error.getMessage().contains("creationDate"), error.getMessage());
+    }
   }
 
   // Runs JSON to JSON with the given GS1-EPC-Format and returns the parsed output

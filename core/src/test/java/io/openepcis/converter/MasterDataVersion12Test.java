@@ -29,6 +29,8 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /**
  * The blocking {@link VersionTransformer} is what a REST service calls to turn its marshalled 2.0
@@ -102,6 +104,35 @@ class MasterDataVersion12Test {
     final JsonNode event = toJson(xml, EPCISFormat.XML, EPCISVersion.VERSION_2_1_0);
     assertFalse(event.has("gs1:masterDataAvailableFor"));
     assertEquals("DE", event.at("/masterDataAvailableFor/countryOfOrigin/countryCode").asText());
+  }
+
+  // The 2.0 context does not know the words of CBV 2.1, the 2.1 schema allows only the bare word
+  @ParameterizedTest(name = "{0}")
+  @CsvSource(delimiter = '|', textBlock = """
+      bizStep               | "cleaning"                                       | "https://ref.gs1.org/cbv/BizStep-cleaning"
+      disposition           | "held"                                           | "https://ref.gs1.org/cbv/Disp-held"
+      persistentDisposition | {"set": ["held", "damaged"]}                     | {"set": ["https://ref.gs1.org/cbv/Disp-held", "damaged"]}
+      bizTransactionList    | [{"type": "sto", "bizTransaction": "urn:x:1"}]   | [{"type": "https://ref.gs1.org/cbv/BTT-sto", "bizTransaction": "urn:x:1"}]
+      sourceList            | [{"type": "location", "source": "urn:x:1"}]      | [{"type": "location", "source": "urn:x:1"}]
+      """)
+  void cbvWordsFollowTheJsonVersion(final String field, final String in21, final String in20) throws Exception {
+    final JsonNode words21 = MAPPER.readTree(in21);
+    final JsonNode words20 = MAPPER.readTree(in20);
+    assertEquals(words20, toJson(jsonEvent("2.1", field, in21), EPCISFormat.JSON_LD, EPCISVersion.VERSION_2_0_0).get(field));
+    assertEquals(words21, toJson(jsonEvent("2.0", field, in20), EPCISFormat.JSON_LD, EPCISVersion.VERSION_2_1_0).get(field));
+
+    final String xml = toXml21(jsonEvent("2.1", field, in21));
+    assertEquals(words20, toJson(xml, EPCISFormat.XML, EPCISVersion.VERSION_2_0_0).get(field));
+    assertEquals(words21, toJson(xml, EPCISFormat.XML, EPCISVersion.VERSION_2_1_0).get(field));
+  }
+
+  private static String toXml21(final String json) throws Exception {
+    final Conversion conversion = Conversion.builder()
+        .fromMediaType(EPCISFormat.JSON_LD).toMediaType(EPCISFormat.XML).toVersion(EPCISVersion.VERSION_2_1_0).build();
+    try (InputStream converted = new VersionTransformer()
+        .convert(new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)), conversion)) {
+      return new String(converted.readAllBytes(), StandardCharsets.UTF_8);
+    }
   }
 
   private static String jsonEvent(final String schemaVersion, final String name, final String masterData) {

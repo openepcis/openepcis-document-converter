@@ -20,6 +20,8 @@ import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectWriter;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.util.TokenBuffer;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.openepcis.constants.EPCIS;
 import io.openepcis.constants.EPCISVersion;
@@ -530,18 +532,12 @@ public class ReactiveXmlToJsonConverter {
       }
     }
 
-    // EPCIS 2.1 JSON uses the plain names for masterDataAvailableFor
-    if (JsonVersionUtil.usesPlainNames(toVersion) && event instanceof EPCISEvent epcisEvent
-        && epcisEvent.getUserExtensions() != null) {
-      final Object masterData = epcisEvent.getUserExtensions().remove(EPCIS.MASTER_DATA_AVAILABLE_FOR_WITH_PREFIX);
-      if (masterData != null) {
-        epcisEvent.setUserExtensions(EPCIS.MASTER_DATA_AVAILABLE_FOR,
-            objectMapper.treeToValue(JsonVersionUtil.changeMasterData(objectMapper.valueToTree(masterData), true), Object.class));
-      }
-    }
-
     // Serialize event - CustomContextSerializer will generate proper @context
-    writer.writeValue(baos, event);
+    final TokenBuffer buffer = new TokenBuffer(objectMapper, false);
+    writer.writeValue(buffer, event);
+    final ObjectNode eventNode = objectMapper.readTree(buffer.asParser());
+    JsonVersionUtil.changeEvent(eventNode, toVersion);
+    objectMapper.writeValue(baos, eventNode);
 
     // Reset event namespaces after serialization
     if (nsContext != null) {

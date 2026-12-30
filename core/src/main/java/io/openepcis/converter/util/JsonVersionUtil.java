@@ -22,11 +22,13 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
 import io.openepcis.constants.EPCIS;
 import io.openepcis.constants.EPCISVersion;
+import io.openepcis.model.epcis.util.CbvTerms;
 import org.apache.commons.lang3.Strings;
 
 /**
- * Changes a JSON document or event to another EPCIS 2.x version. EPCIS 2.1 uses the plain GS1 Web Vocabulary names for
- * masterDataAvailableFor, in EPCIS 2.0 the name and everything inside it needs the gs1: prefix.
+ * Writes a JSON document or event the way an EPCIS 2.x version writes it. No content is left out. EPCIS 2.1 uses the
+ * plain GS1 Web Vocabulary names for masterDataAvailableFor, in EPCIS 2.0 the name and everything inside it needs the
+ * gs1: prefix.
  */
 public final class JsonVersionUtil {
 
@@ -51,9 +53,11 @@ public final class JsonVersionUtil {
     }
   }
 
-  /** Write masterDataAvailableFor of an event with the names of the version. */
+  /** Write masterDataAvailableFor and the CBV words of an event as the version writes them. */
   public static void changeEvent(final ObjectNode event, final EPCISVersion toVersion) {
-    final boolean plainNames = usesPlainNames(toVersion);
+    changeCbvWords(event, toVersion);
+
+    final boolean plainNames = toVersion.compareTo(EPCISVersion.VERSION_2_1_0) >= 0;
     final JsonNode masterData =
         event.remove(plainNames ? EPCIS.MASTER_DATA_AVAILABLE_FOR_WITH_PREFIX : EPCIS.MASTER_DATA_AVAILABLE_FOR);
     if (masterData != null) {
@@ -62,12 +66,40 @@ public final class JsonVersionUtil {
     }
   }
 
-  public static boolean usesPlainNames(final EPCISVersion version) {
-    return version.compareTo(EPCISVersion.VERSION_2_1_0) >= 0;
+  private static void changeCbvWords(final ObjectNode event, final EPCISVersion toVersion) {
+    changeCbvWord(event, EPCIS.BIZ_STEP, EPCIS.BIZ_STEP_WEBURI_CBV_PREFIX, toVersion);
+    changeCbvWord(event, EPCIS.DISPOSITION, EPCIS.DISPOSITION_WEBURI_CBV_PREFIX, toVersion);
+    changeCbvWord(event.path(EPCIS.ERROR_DECLARATION), EPCIS.REASON, EPCIS.ERR_REASON_WEBURI_CBV_PREFIX, toVersion);
+    event.path(EPCIS.BIZ_TRANSACTION_LIST)
+        .forEach(item -> changeCbvWord(item, EPCIS.TYPE, EPCIS.BIZ_TRANSACTION_WEBURI_CBV_PREFIX, toVersion));
+    event.path(EPCIS.SOURCE_LIST)
+        .forEach(item -> changeCbvWord(item, EPCIS.TYPE, EPCIS.SRC_DEST_WEBURI_CBV_PREFIX, toVersion));
+    event.path(EPCIS.DESTINATION_LIST)
+        .forEach(item -> changeCbvWord(item, EPCIS.TYPE, EPCIS.SRC_DEST_WEBURI_CBV_PREFIX, toVersion));
+
+    // The set and unset lists
+    event.path(EPCIS.PERSISTENT_DISPOSITION).forEach(list -> {
+      if (list instanceof ArrayNode words) {
+        for (int i = 0; i < words.size(); i++) {
+          words.set(i, cbvWord(words.get(i), EPCIS.DISPOSITION_WEBURI_CBV_PREFIX, toVersion));
+        }
+      }
+    });
+  }
+
+  private static void changeCbvWord(
+      final JsonNode parent, final String field, final String webUriPrefix, final EPCISVersion toVersion) {
+    if (parent instanceof ObjectNode object && object.has(field)) {
+      object.set(field, cbvWord(object.get(field), webUriPrefix, toVersion));
+    }
+  }
+
+  private static JsonNode cbvWord(final JsonNode word, final String webUriPrefix, final EPCISVersion toVersion) {
+    return word.isTextual() ? TextNode.valueOf(CbvTerms.forJson(word.textValue(), webUriPrefix, toVersion)) : word;
   }
 
   /** Entries that are only a link stay a link in 2.1. In 2.0 a link would be read as text, so it becomes an id. */
-  public static JsonNode changeMasterData(final JsonNode masterData, final boolean plainNames) {
+  private static JsonNode changeMasterData(final JsonNode masterData, final boolean plainNames) {
     if (masterData instanceof ArrayNode entries) {
       for (int i = 0; i < entries.size(); i++) {
         entries.set(i, changeMasterData(entries.get(i), plainNames));

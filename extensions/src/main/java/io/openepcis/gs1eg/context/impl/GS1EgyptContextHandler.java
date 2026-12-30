@@ -39,7 +39,7 @@ public class GS1EgyptContextHandler implements ContextHandler {
           });
 
       // Add default EPCIS JSON-LD context at the end of the context array
-      jsonGenerator.writeString(EPCISVersion.getDefaultJSONContext());
+      jsonGenerator.writeString(EPCISVersion.VERSION_2_0_0.getJSONContext());
     } catch (Exception e) {
       throw new FormatConverterException("Error adding GS1 Egypt context: " + e.getMessage(), e);
     }

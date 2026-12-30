@@ -28,7 +28,7 @@ public class DefaultContextHandler implements ContextHandler {
                     });
 
             // Add default EPCIS JSON-LD context at the end of the context array
-            jsonGenerator.writeString(EPCISVersion.getDefaultJSONContext());
+            jsonGenerator.writeString(EPCISVersion.VERSION_2_0_0.getJSONContext());
         } catch (Exception e) {
             throw new FormatConverterException("Error adding default context: " + e.getMessage(), e);
         }

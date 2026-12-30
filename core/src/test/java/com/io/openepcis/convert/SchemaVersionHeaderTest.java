@@ -16,6 +16,7 @@
 package com.io.openepcis.convert;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.openepcis.constants.EPCIS;
 import io.openepcis.constants.EPCISFormat;
 import io.openepcis.constants.EPCISVersion;
@@ -29,6 +30,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -86,6 +89,39 @@ class SchemaVersionHeaderTest {
         assertEquals(from20, from21);
     }
 
+    // Output for 2.1 and 2.0 has the version and the context link of the target, everything else is equal
+    @ParameterizedTest(name = "{0} {1} to {2} 2.1")
+    @CsvSource({"XML,1.2,JSON_LD", "XML,2.0,JSON_LD", "XML,2.1,JSON_LD", "JSON_LD,2.0,XML", "JSON_LD,2.1,XML", "XML,1.2,XML", "XML,2.0,XML", "XML,2.1,XML"})
+    void version21OutputDiffersOnlyInTheHeader(final EPCISFormat from, final String fromVersion, final EPCISFormat to) throws Exception {
+        final String document = EPCISFormat.XML.equals(from)
+                ? EPCIS_DOCUMENT_XML.formatted("1.2".equals(fromVersion) ? "1" : "2", fromVersion)
+                : EPCIS_DOCUMENT_JSON.formatted(fromVersion);
+        final String to20 = convert(document, from, to, EPCISVersion.VERSION_2_0_0);
+        final String to21 = convert(document, from, to, EPCISVersion.VERSION_2_1_0);
+        assertTrue(to21.contains("ObjectEvent"), "the document has an event");
+
+        if (EPCISFormat.XML.equals(to)) {
+            assertEquals("2.1", xmlSchemaVersion(to21));
+            assertEquals(to20, to21.replace("schemaVersion=\"2.1\"", "schemaVersion=\"2.0\""));
+        } else {
+            final ObjectNode json20 = (ObjectNode) MAPPER.readTree(to20);
+            final ObjectNode json21 = (ObjectNode) MAPPER.readTree(to21);
+            assertEquals("2.1", json21.get(EPCIS.SCHEMA_VERSION).asText());
+            assertTrue(contextLinks(json20).contains(EPCISVersion.VERSION_2_0_0.getJSONContext()));
+            assertTrue(contextLinks(json21).contains(EPCISVersion.VERSION_2_1_0.getJSONContext()));
+            json20.remove(List.of(EPCIS.CONTEXT, EPCIS.SCHEMA_VERSION));
+            json21.remove(List.of(EPCIS.CONTEXT, EPCIS.SCHEMA_VERSION));
+            assertEquals(json20, json21);
+        }
+    }
+
+    // A bare event says no version, so it is the same for 2.0 and 2.1
+    @Test
+    void bareJsonEventIsTheSameInXml21() throws Exception {
+        assertEquals(convert(EPCIS_EVENT_JSON, EPCISFormat.JSON_LD, EPCISFormat.XML, EPCISVersion.VERSION_2_0_0),
+                convert(EPCIS_EVENT_JSON, EPCISFormat.JSON_LD, EPCISFormat.XML, EPCISVersion.VERSION_2_1_0));
+    }
+
     // A bare JSON event has no header, converting it to XML must still work
     @ParameterizedTest(name = "JSON event to XML {0}")
     @ValueSource(strings = {"1.2", "2.0"})
@@ -108,6 +144,12 @@ class SchemaVersionHeaderTest {
         try (InputStream result = versionTransformer.convert(new ByteArrayInputStream(content.getBytes(StandardCharsets.UTF_8)), conversion)) {
             return new String(result.readAllBytes(), StandardCharsets.UTF_8);
         }
+    }
+
+    private static List<String> contextLinks(final ObjectNode document) {
+        final List<String> links = new ArrayList<>();
+        document.get(EPCIS.CONTEXT).forEach(entry -> links.add(entry.asText()));
+        return links;
     }
 
     // First schemaVersion attribute in the XML, which is the one on the document root

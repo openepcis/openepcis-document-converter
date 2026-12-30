@@ -714,11 +714,11 @@ public class ReactiveVersionTransformer {
       return withBlockingExecutor(convertXmlToXmlWithFormatPreferences(source, conversion));
     }
 
-    // JSON-LD -> XML 2.0 - non-blocking JSON parsing, blocking JAXB marshalling
+    // JSON-LD -> XML 2.x - non-blocking JSON parsing, blocking JAXB marshalling
     // Default format: Digital Link (Always_GS1_Digital_Link, Always_Web_URI)
-    if (EPCISFormat.JSON_LD.equals(fromFormat) && EPCISFormat.XML.equals(toFormat) && EPCISVersion.VERSION_2_0_0.equals(toVersion)) {
-      BiFunction<Object, List<Object>, Object> effectiveMapper = getEffectiveMapper(EPCISVersion.VERSION_2_0_0);
-      ReactiveJsonToXmlConverter jsonToXmlWithMapper = new ReactiveJsonToXmlConverter(jaxbContext, Optional.of(effectiveMapper));
+    if (EPCISFormat.JSON_LD.equals(fromFormat) && EPCISFormat.XML.equals(toFormat) && isVersion2(toVersion)) {
+      BiFunction<Object, List<Object>, Object> effectiveMapper = getEffectiveMapper(toVersion);
+      ReactiveJsonToXmlConverter jsonToXmlWithMapper = new ReactiveJsonToXmlConverter(jaxbContext, Optional.of(effectiveMapper), toVersion);
       return withBlockingExecutor(jsonToXmlWithMapper.convert(source));
     }
 
@@ -731,21 +731,21 @@ public class ReactiveVersionTransformer {
       return withBlockingExecutor(toXml12(source, jsonToXmlWithMapper.convert(source), conversion));
     }
 
-    // XML 2.x -> JSON-LD 2.0 - blocking StAX parsing
+    // XML 2.x -> JSON-LD 2.x - blocking StAX parsing
     // Default format: Digital Link EPCs, bare string CBV vocabularies for JSON-LD 2.0
     if (EPCISFormat.XML.equals(fromFormat) && EPCISFormat.JSON_LD.equals(toFormat)
         && isVersion2(fromVersion)) {
       BiFunction<Object, List<Object>, Object> effectiveMapper = getEffectiveMapper(EPCISVersion.VERSION_2_0_0, EPCISFormat.JSON_LD);
-      ReactiveXmlToJsonConverter xmlToJsonWithMapper = new ReactiveXmlToJsonConverter(jaxbContext, Optional.of(effectiveMapper));
+      ReactiveXmlToJsonConverter xmlToJsonWithMapper = new ReactiveXmlToJsonConverter(jaxbContext, Optional.of(effectiveMapper), documentVersion(toVersion));
       return withBlockingExecutor(xmlToJsonWithMapper.convert(source));
     }
 
-    // XML 1.2 -> JSON-LD 2.0 (XML 1.2 -> XML 2.0 -> JSON) - blocking XSLT + StAX
+    // XML 1.2 -> JSON-LD 2.x (XML 1.2 -> XML 2.0 -> JSON) - blocking XSLT + StAX
     // Default format: Digital Link EPCs, bare string CBV vocabularies for JSON-LD 2.0
     if (EPCISFormat.XML.equals(fromFormat) && EPCISFormat.JSON_LD.equals(toFormat)
         && (EPCISVersion.VERSION_1_2_0.equals(fromVersion) || EPCISVersion.VERSION_1_1_0.equals(fromVersion))) {
       BiFunction<Object, List<Object>, Object> effectiveMapper = getEffectiveMapper(EPCISVersion.VERSION_2_0_0, EPCISFormat.JSON_LD);
-      ReactiveXmlToJsonConverter xmlToJsonWithMapper = new ReactiveXmlToJsonConverter(jaxbContext, Optional.of(effectiveMapper));
+      ReactiveXmlToJsonConverter xmlToJsonWithMapper = new ReactiveXmlToJsonConverter(jaxbContext, Optional.of(effectiveMapper), documentVersion(toVersion));
       return withBlockingExecutor(
           inTwoSteps(source, toXml20(source, fromVersion), xmlToJsonWithMapper::convert));
     }
@@ -894,8 +894,8 @@ public class ReactiveVersionTransformer {
         ? parseXmlToEvents(source, documentAttributes)
         : inTwoSteps(source, toXml20(source, fromVersion), xml20 -> parseXmlToEvents(xml20, documentAttributes));
 
-    // Step 3: Marshal events back to XML 2.0 with format transformation
-    Multi<byte[]> xml20WithFormats = marshalEventsToXml(events, effectiveMapper, documentAttributes);
+    // Step 3: Marshal events back to XML 2.x with format transformation
+    Multi<byte[]> xml20WithFormats = marshalEventsToXml(events, effectiveMapper, documentAttributes, documentVersion(toVersion));
 
     // Step 4: If target is XML 1.2, transform XML 2.0 → XML 1.2
     if (EPCISVersion.VERSION_1_2_0.equals(toVersion)) {
@@ -1057,16 +1057,18 @@ public class ReactiveVersionTransformer {
   }
 
   /**
-   * Marshals EPCISEvent objects to XML 2.0 with format transformation.
+   * Marshals EPCISEvent objects to XML 2.x with format transformation.
    * The format mapper is applied to each event before marshalling.
    *
    * @param events the stream of events to marshal
    * @param mapper the format mapper to apply (URN ↔ Digital Link transformation)
+   * @param documentVersion the version written to the document
    * @return Multi emitting XML byte chunks
    */
   private Multi<byte[]> marshalEventsToXml(Multi<EPCISEvent> events,
                                             BiFunction<Object, List<Object>, Object> mapper,
-                                            Map<String, String> documentAttributes) {
+                                            Map<String, String> documentAttributes,
+                                            EPCISVersion documentVersion) {
 
     final ConversionNamespaceContext documentNsContext = new ConversionNamespaceContext();
     final AtomicBoolean headerEmitted = new AtomicBoolean(false);
@@ -1098,7 +1100,7 @@ public class ReactiveVersionTransformer {
 
             // Emit header before first event
             if (!headerEmitted.getAndSet(true)) {
-              byte[] headerBytes = createXmlHeaderInternal(documentNsContext, documentAttributes);
+              byte[] headerBytes = createXmlHeaderInternal(documentNsContext, documentAttributes, documentVersion);
               byte[] eventBytes = marshalEventInternal(event, eventScopedContext, sequence, mapper);
 
               ByteArrayOutputStream combined = new ByteArrayOutputStream();
@@ -1128,7 +1130,7 @@ public class ReactiveVersionTransformer {
             // and the footer closes it. An empty query answer is a complete document, not a footer.
             try {
               return List.of(
-                  createXmlHeaderInternal(documentNsContext, documentAttributes),
+                  createXmlHeaderInternal(documentNsContext, documentAttributes, documentVersion),
                   createXmlFooterInternal(documentAttributes));
             } catch (XMLStreamException e) {
               throw new FormatConverterException(
@@ -1217,9 +1219,10 @@ public class ReactiveVersionTransformer {
   }
 
   /**
-   * Creates the XML header for EPCIS 2.0 document.
+   * Creates the XML header for EPCIS 2.x document.
    */
-  private byte[] createXmlHeaderInternal(ConversionNamespaceContext nsContext, Map<String, String> documentAttributes) throws XMLStreamException {
+  private byte[] createXmlHeaderInternal(ConversionNamespaceContext nsContext, Map<String, String> documentAttributes,
+                                         EPCISVersion documentVersion) throws XMLStreamException {
 
     boolean isQueryDocument = EPCIS.EPCIS_QUERY_DOCUMENT.equals(documentAttributes.get("_documentType"));
 
@@ -1254,7 +1257,7 @@ public class ReactiveVersionTransformer {
       }
 
       // Add schemaVersion attribute
-      xmlEventWriter.add(events.createAttribute("schemaVersion", "2.0"));
+      xmlEventWriter.add(events.createAttribute(EPCIS.SCHEMA_VERSION, documentVersion.getDocumentVersion()));
 
       // Add timestamp attribute — preserve createdAt for query documents, creationDate otherwise
       String createdAt = documentAttributes != null ? documentAttributes.get("createdAt") : null;
@@ -1318,6 +1321,11 @@ public class ReactiveVersionTransformer {
   /** XML 2.0 and 2.1 have the same namespace and structure, so both are read the same way. */
   private static boolean isVersion2(EPCISVersion version) {
     return version != null && version.compareTo(EPCISVersion.VERSION_2_0_0) >= 0;
+  }
+
+  /** Version to write: the requested 2.x, otherwise 2.0, which is also what the step to XML 1.2 reads. */
+  private static EPCISVersion documentVersion(EPCISVersion toVersion) {
+    return isVersion2(toVersion) ? toVersion : EPCISVersion.VERSION_2_0_0;
   }
 
   /** XML 1.2 or 1.1 to XML 2.0. */

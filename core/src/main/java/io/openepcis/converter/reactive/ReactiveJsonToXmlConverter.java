@@ -102,6 +102,7 @@ public class ReactiveJsonToXmlConverter {
   private final JAXBContext jaxbContext;
   private final ObjectMapper objectMapper;
   private final Optional<BiFunction<Object, List<Object>, Object>> eventMapper;
+  private final EPCISVersion toVersion;
 
   /**
    * Creates a new converter with default JAXB context.
@@ -130,6 +131,21 @@ public class ReactiveJsonToXmlConverter {
   public ReactiveJsonToXmlConverter(
       JAXBContext jaxbContext,
       Optional<BiFunction<Object, List<Object>, Object>> eventMapper) {
+    this(jaxbContext, eventMapper, EPCISVersion.VERSION_2_0_0);
+  }
+
+  /**
+   * Creates a new converter that writes documents of the given EPCIS version.
+   *
+   * @param jaxbContext the JAXB context for marshalling
+   * @param eventMapper optional function to transform events
+   * @param toVersion EPCIS version of the created document, 2.0 or newer
+   */
+  public ReactiveJsonToXmlConverter(
+      JAXBContext jaxbContext,
+      Optional<BiFunction<Object, List<Object>, Object>> eventMapper,
+      EPCISVersion toVersion) {
+    this.toVersion = toVersion;
     this.jaxbContext = Objects.requireNonNull(jaxbContext, "JAXBContext cannot be null");
     this.eventMapper = eventMapper;
     this.objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
@@ -302,8 +318,8 @@ public class ReactiveJsonToXmlConverter {
       }
 
       // Add schemaVersion attribute
-      // writer always produces XML 2.0; the 1.2 route converts it afterward as XSD schemaVersion is Decimal not like JSON 2.0.1
-      xmlEventWriter.add(events.createAttribute(EPCIS.SCHEMA_VERSION, EPCISVersion.VERSION_2_0_0.getSchemaVersion()));
+      // MAJOR.MINOR of the target; the 1.2 route gets 2.0 here and converts it afterward
+      xmlEventWriter.add(events.createAttribute(EPCIS.SCHEMA_VERSION, toVersion.getDocumentVersion()));
 
       // Add creationDate attribute
       if (headerNode == null) {
@@ -558,7 +574,7 @@ public class ReactiveJsonToXmlConverter {
    * @return new converter instance with mapper
    */
   public ReactiveJsonToXmlConverter mapWith(BiFunction<Object, List<Object>, Object> mapper) {
-    return new ReactiveJsonToXmlConverter(this.jaxbContext, Optional.ofNullable(mapper));
+    return new ReactiveJsonToXmlConverter(this.jaxbContext, Optional.ofNullable(mapper), this.toVersion);
   }
 
   /**

@@ -83,6 +83,7 @@ public class ReactiveXmlToJsonConverter {
   private final JAXBContext jaxbContext;
   private final ObjectMapper objectMapper;
   private final Optional<BiFunction<Object, List<Object>, Object>> eventMapper;
+  private final EPCISVersion toVersion;
 
   static {
     // Configure XMLInputFactory for security
@@ -117,6 +118,21 @@ public class ReactiveXmlToJsonConverter {
   public ReactiveXmlToJsonConverter(
       JAXBContext jaxbContext,
       Optional<BiFunction<Object, List<Object>, Object>> eventMapper) {
+    this(jaxbContext, eventMapper, EPCISVersion.VERSION_2_0_0);
+  }
+
+  /**
+   * Creates a new converter that writes documents of the given EPCIS version.
+   *
+   * @param jaxbContext the JAXB context for unmarshalling
+   * @param eventMapper optional function to transform events
+   * @param toVersion EPCIS version of the created document, 2.0 or newer
+   */
+  public ReactiveXmlToJsonConverter(
+      JAXBContext jaxbContext,
+      Optional<BiFunction<Object, List<Object>, Object>> eventMapper,
+      EPCISVersion toVersion) {
+    this.toVersion = toVersion;
     this.jaxbContext = Objects.requireNonNull(jaxbContext, "JAXBContext cannot be null");
     this.eventMapper = eventMapper;
     this.objectMapper = new ObjectMapper()
@@ -195,7 +211,7 @@ public class ReactiveXmlToJsonConverter {
    * @return new converter instance with mapper
    */
   public ReactiveXmlToJsonConverter mapWith(BiFunction<Object, List<Object>, Object> mapper) {
-    return new ReactiveXmlToJsonConverter(this.jaxbContext, Optional.ofNullable(mapper));
+    return new ReactiveXmlToJsonConverter(this.jaxbContext, Optional.ofNullable(mapper), this.toVersion);
   }
 
   // ==================== Internal Methods ====================
@@ -450,16 +466,15 @@ public class ReactiveXmlToJsonConverter {
       }
     }
 
-    // Default GS1 context URL last
-    generator.writeString(EPCISVersion.getDefaultJSONContext());
+    // GS1 context URL of the target version last
+    generator.writeString(toVersion.getJSONContext());
     generator.writeEndArray();
 
     // Write type (conditional on document type)
     generator.writeStringField(EPCIS.TYPE, isEPCISDocument ? EPCIS.EPCIS_DOCUMENT : EPCIS.EPCIS_QUERY_DOCUMENT);
 
-    // Write schemaVersion: JSON output is 2.0 (documents carry major.minor only) whatever the XML said (1.2, 2.0)
-    final String schemaVersion = EPCISVersion.VERSION_2_0_0.getSchemaVersion();
-    generator.writeStringField(EPCIS.SCHEMA_VERSION, schemaVersion);
+    // Write schemaVersion of the target (documents carry major.minor only) whatever the XML said
+    generator.writeStringField(EPCIS.SCHEMA_VERSION, toVersion.getDocumentVersion());
 
     // Write creationDate or createdAt (EPCISQueryDocument may use createdAt)
     if (contextAttributes.containsKey(EPCIS.CREATION_DATE)) {

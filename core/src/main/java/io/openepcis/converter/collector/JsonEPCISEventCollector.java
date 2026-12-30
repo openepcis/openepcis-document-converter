@@ -225,7 +225,7 @@ public class JsonEPCISEventCollector implements EPCISEventCollector<OutputStream
               });
 
       // Add default EPCIS JSON-LD context at the end of the context array
-      jsonGenerator.writeString(EPCISVersion.getDefaultJSONContext());
+      jsonGenerator.writeString(EPCISVersion.VERSION_2_0_0.getJSONContext());
 
       jsonGenerator.writeEndArray();
 

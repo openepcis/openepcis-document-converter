@@ -154,10 +154,11 @@ public class VersionTransformer {
             conversion.onFailure().orElse(null)
         );
 
-    // A bare JSON event becomes a bare XML 2.0 event. XML 1.2 needs a document, the reactive path creates it
+    // A bare JSON event becomes a bare XML 2.x event. XML 1.2 needs a document, the reactive path creates it
     if (EPCISFormat.JSON_LD.equals(conversion.fromMediaType())
             && EPCISFormat.XML.equals(conversion.toMediaType())
-            && EPCISVersion.VERSION_2_0_0.equals(conversion.toVersion())
+            && conversion.toVersion() != null
+            && conversion.toVersion().compareTo(EPCISVersion.VERSION_2_0_0) >= 0
             && !AttributePreScanUtil.hasEpcisBody(inputDocument)){
       return convertBareJsonEventToXml(inputDocument);
     }

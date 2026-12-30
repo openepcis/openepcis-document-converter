@@ -91,7 +91,7 @@ class SchemaVersionHeaderTest {
 
     // Output for 2.1 and 2.0 has the version and the context link of the target, everything else is equal
     @ParameterizedTest(name = "{0} {1} to {2} 2.1")
-    @CsvSource({"XML,1.2,JSON_LD", "XML,2.0,JSON_LD", "XML,2.1,JSON_LD", "JSON_LD,2.0,XML", "JSON_LD,2.1,XML", "XML,1.2,XML", "XML,2.0,XML", "XML,2.1,XML"})
+    @CsvSource({"XML,1.2,JSON_LD", "XML,2.0,JSON_LD", "XML,2.1,JSON_LD", "JSON_LD,2.0,XML", "JSON_LD,2.1,XML", "JSON_LD,2.0,JSON_LD", "XML,1.2,XML", "XML,2.0,XML", "XML,2.1,XML"})
     void version21OutputDiffersOnlyInTheHeader(final EPCISFormat from, final String fromVersion, final EPCISFormat to) throws Exception {
         final String document = EPCISFormat.XML.equals(from)
                 ? EPCIS_DOCUMENT_XML.formatted("1.2".equals(fromVersion) ? "1" : "2", fromVersion)

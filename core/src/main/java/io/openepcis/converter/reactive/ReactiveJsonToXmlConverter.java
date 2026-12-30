@@ -27,6 +27,7 @@ import io.openepcis.constants.EPCISVersion;
 import io.openepcis.converter.collector.context.ContextProcessor;
 import io.openepcis.converter.exception.FormatConverterException;
 import io.openepcis.converter.util.IndentingXMLStreamWriter;
+import io.openepcis.converter.util.JsonVersionUtil;
 import io.openepcis.converter.util.NamespaceUsageScanner;
 import io.openepcis.converter.util.NonEPCISNamespaceXMLStreamWriter;
 import io.openepcis.model.epcis.EPCISEvent;
@@ -581,6 +582,14 @@ public class ReactiveJsonToXmlConverter {
    * JSON-LD to JSON-LD with the event mapper (GS1-EPC-Format) applied. Only identifier values change; everything else as is written.
    */
   public Multi<byte[]> convertToJsonLd(ReactiveConversionSource source) {
+    return convertToJsonLd(source, false);
+  }
+
+  /**
+   * Same as {@link #convertToJsonLd(ReactiveConversionSource)}, with changeVersion the document is also written in the
+   * EPCIS version of this converter.
+   */
+  public Multi<byte[]> convertToJsonLd(ReactiveConversionSource source, boolean changeVersion) {
     // the publisher emits nothing for a bare event, so keep the input bytes until the first node arrives
     final ByteArrayOutputStream bareEvent = new ByteArrayOutputStream();
     final AtomicBoolean nodeSeen = new AtomicBoolean(false);
@@ -613,10 +622,17 @@ public class ReactiveJsonToXmlConverter {
                     headerWritten.set(true);
                     // prefixes for extension fields
                     extractNamespacesToContext(node, documentNsContext);
+                    if (changeVersion) {
+                      JsonVersionUtil.changeHeader(node, toVersion);
+                    }
                     writeJsonHeader(generator, node);
                   } else {
                       // generator adds the commas
-                    generator.writeTree(mapEventNode(node, documentNsContext));
+                    final JsonNode event = mapEventNode(node, documentNsContext);
+                    if (changeVersion && event instanceof ObjectNode eventNode) {
+                      JsonVersionUtil.changeEvent(eventNode, toVersion);
+                    }
+                    generator.writeTree(event);
                   }
                   // one chunk per node, backpressure kept
                   return drain(generator, out);
@@ -717,12 +733,15 @@ public class ReactiveJsonToXmlConverter {
 
     // Runs the mapper on the event model, then copies back only the identifiers it changed
     private JsonNode mapEventNode(ObjectNode node, ConversionNamespaceContext documentNsContext) throws IOException {
+        if (eventMapper.isEmpty()) {
+            return node;
+        }
         final ConversionNamespaceContext nsContext = ConversionNamespaceContext.createEventScoped(documentNsContext);
         if (node.has(EPCIS.CONTEXT)) {
             extractNamespacesToContext(node, nsContext);                              // event-level prefixes
         }
         final EPCISEvent event = nodeToEvent(node, nsContext);
-        if (event == null || eventMapper.isEmpty()) {
+        if (event == null) {
             return node;
         }
         final Object mapped = eventMapper.get().apply(event, List.of(nsContext.getNamespacesForXml()));

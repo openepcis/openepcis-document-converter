@@ -154,8 +154,7 @@ public class ReactiveVersionTransformer {
    * Supported conversions hint for error messages.
    */
   private static final String SUPPORTED_CONVERSIONS_HINT =
-      "Supported: XML 2.0 <-> JSON-LD 2.0, XML 1.2/1.1 -> JSON-LD 2.0, " +
-      "JSON-LD 2.0 -> XML 2.0/1.2, XML 1.2/1.1 <-> XML 2.0, JSON-LD 2.0 -> JSON-LD 2.0";
+      "Supported: XML 1.1/1.2/2.0/2.1 or JSON-LD 2.0/2.1 -> XML 1.2/2.0/2.1 or JSON-LD 2.0/2.1";
 
   /**
    * Specific suggestions for unsupported conversion paths.
@@ -752,9 +751,13 @@ public class ReactiveVersionTransformer {
 
     // JSON-LD -> JSON-LD (format normalization)
     if (EPCISFormat.JSON_LD.equals(fromFormat) && EPCISFormat.JSON_LD.equals(toFormat)) {
-      // GS1-EPC-Format requested: map identifiers event by event
-      if (eventMapper.isPresent()) {
-        return withBlockingExecutor(jsonToXmlConverter.convertToJsonLd(source));
+      final boolean changeVersion = isVersion2(fromVersion) && isVersion2(toVersion)
+          && !fromVersion.getDocumentVersion().equals(toVersion.getDocumentVersion());
+
+      // GS1-EPC-Format or another version requested: change the document event by event
+      if (eventMapper.isPresent() || changeVersion) {
+        return withBlockingExecutor(new ReactiveJsonToXmlConverter(jaxbContext, eventMapper, documentVersion(toVersion))
+            .convertToJsonLd(source, changeVersion));
       }
 
       // Pass through with optional event mapping

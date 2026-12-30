@@ -24,6 +24,7 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.openepcis.constants.EPCIS;
 import io.openepcis.constants.EPCISVersion;
 import io.openepcis.converter.exception.FormatConverterException;
+import io.openepcis.converter.util.JsonVersionUtil;
 import io.openepcis.model.epcis.EPCISEvent;
 import io.openepcis.model.epcis.modifier.CustomExtensionAdapter;
 import io.openepcis.model.epcis.util.ConversionNamespaceContext;
@@ -526,6 +527,16 @@ public class ReactiveXmlToJsonConverter {
       if(!eventNamespaces.isEmpty() && event instanceof EPCISEvent epcisEvent){
         // Switch the @context property on by adding elements
         epcisEvent.setContextInfo(List.of(eventNamespaces));
+      }
+    }
+
+    // EPCIS 2.1 JSON uses the plain names for masterDataAvailableFor
+    if (JsonVersionUtil.usesPlainNames(toVersion) && event instanceof EPCISEvent epcisEvent
+        && epcisEvent.getUserExtensions() != null) {
+      final Object masterData = epcisEvent.getUserExtensions().remove(EPCIS.MASTER_DATA_AVAILABLE_FOR_WITH_PREFIX);
+      if (masterData != null) {
+        epcisEvent.setUserExtensions(EPCIS.MASTER_DATA_AVAILABLE_FOR,
+            objectMapper.treeToValue(JsonVersionUtil.changeMasterData(objectMapper.valueToTree(masterData), true), Object.class));
       }
     }
 

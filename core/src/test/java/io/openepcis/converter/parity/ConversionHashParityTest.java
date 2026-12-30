@@ -36,6 +36,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -113,6 +114,31 @@ class ConversionHashParityTest {
                 assertEquals(original.get(i).get(ALGORITHM), converted.get(i).get(ALGORITHM),
                         () -> document + ", event " + (i + 1) + ": hash differs"
                                 + difference(original.get(i).get(PREHASH), converted.get(i).get(PREHASH)))));
+    }
+
+    static Stream<String> jsonDocuments() throws IOException {
+        return readResourceIndex().stream().filter(path -> path.matches("2\\.[01]/EPCIS/JSON/(Capture/Documents|Query)/[^/]+\\.json"));
+    }
+
+    // JSON 2.0 to 2.1 and back, or 2.1 to 2.0 and back
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("jsonDocuments")
+    void jsonVersionChangeKeepsEveryEventHash(final String path) throws IOException {
+        final boolean from20 = path.startsWith("2.0/");
+        final byte[] changed = changeVersion(open(path), from20 ? EPCISVersion.VERSION_2_1_0 : EPCISVersion.VERSION_2_0_0);
+        final byte[] back = changeVersion(new ByteArrayInputStream(changed), from20 ? EPCISVersion.VERSION_2_0_0 : EPCISVersion.VERSION_2_1_0);
+        final List<Map<String, String>> original = hash(open(path), false, false, CBVVersion.VERSION_2_1_0);
+
+        assertFalse(original.isEmpty(), "the original produced no events");
+        assertEquals(original, hash(new ByteArrayInputStream(changed), false, false, CBVVersion.VERSION_2_1_0));
+        assertEquals(original, hash(new ByteArrayInputStream(back), false, false, CBVVersion.VERSION_2_1_0));
+    }
+
+    private byte[] changeVersion(final InputStream in, final EPCISVersion toVersion) throws IOException {
+        try (InputStream result = transformer.convert(in, Conversion.builder()
+                .fromMediaType(EPCISFormat.JSON_LD).toMediaType(EPCISFormat.JSON_LD).toVersion(toVersion).build())) {
+            return result.readAllBytes();
+        }
     }
 
     // XML goes to JSON-LD and JSON-LD to XML, with the requested identifier format

@@ -204,11 +204,12 @@ public class VersionTransformer {
       throw new FormatConverterException("Unable to detect EPCIS schemaVersion for given document, please check the document again");
     }
 
+    // XML allows only MAJOR.MINOR (1.2, 2.0, 2.1), JSON also 2.0.1
+    final boolean isJson = AttributePreScanUtil.isJson(epcisDocument);
     return EPCISVersion.fromString(preScanVersion)
-        .orElseThrow(
-            () ->
-                new FormatConverterException(
-                        String.format("Provided document contains unsupported EPCIS document version %s", preScanVersion)));
+        // refuses 2.0.1 and 2.1.0 in XML with the clear message that follows
+        .filter(version -> isJson || preScanVersion.equals(version.getDocumentVersion()))
+        .orElseThrow(() -> new FormatConverterException(String.format("Provided document contains unsupported EPCIS document version %s", preScanVersion)));
   }
 
   /**

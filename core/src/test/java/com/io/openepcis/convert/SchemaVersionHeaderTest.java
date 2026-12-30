@@ -23,6 +23,7 @@ import io.openepcis.converter.Conversion;
 import io.openepcis.converter.VersionTransformer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
@@ -73,6 +74,16 @@ class SchemaVersionHeaderTest {
         final String namespaceVersion = "2.0".equals(xmlSchemaVersion) ? "2" : "1";
         final String json = convert(EPCIS_DOCUMENT_XML.formatted(namespaceVersion, xmlSchemaVersion), EPCISFormat.XML, EPCISFormat.JSON_LD, EPCISVersion.VERSION_2_0_0);
         assertEquals("2.0", MAPPER.readTree(json).get(EPCIS.SCHEMA_VERSION).asText());
+    }
+
+    // XML 2.1 gives the same result as the same document with 2.0, for every target
+    @ParameterizedTest(name = "XML 2.1 to {0} {1}")
+    @CsvSource({"JSON_LD,VERSION_2_0_0", "XML,VERSION_2_0_0", "XML,VERSION_1_2_0"})
+    void xml21ConvertsLikeXml20(final EPCISFormat to, final EPCISVersion toVersion) throws Exception {
+        final String from20 = convert(EPCIS_DOCUMENT_XML.formatted("2", "2.0"), EPCISFormat.XML, to, toVersion);
+        final String from21 = convert(EPCIS_DOCUMENT_XML.formatted("2", "2.1"), EPCISFormat.XML, to, toVersion);
+        assertTrue(from20.contains("ObjectEvent"), "the document has an event");
+        assertEquals(from20, from21);
     }
 
     // A bare JSON event has no header, converting it to XML must still work

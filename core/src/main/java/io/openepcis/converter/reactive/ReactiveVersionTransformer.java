@@ -731,10 +731,10 @@ public class ReactiveVersionTransformer {
       return withBlockingExecutor(toXml12(source, jsonToXmlWithMapper.convert(source), conversion));
     }
 
-    // XML 2.0 -> JSON-LD 2.0 - blocking StAX parsing
+    // XML 2.x -> JSON-LD 2.0 - blocking StAX parsing
     // Default format: Digital Link EPCs, bare string CBV vocabularies for JSON-LD 2.0
     if (EPCISFormat.XML.equals(fromFormat) && EPCISFormat.JSON_LD.equals(toFormat)
-        && EPCISVersion.VERSION_2_0_0.equals(fromVersion)) {
+        && isVersion2(fromVersion)) {
       BiFunction<Object, List<Object>, Object> effectiveMapper = getEffectiveMapper(EPCISVersion.VERSION_2_0_0, EPCISFormat.JSON_LD);
       ReactiveXmlToJsonConverter xmlToJsonWithMapper = new ReactiveXmlToJsonConverter(jaxbContext, Optional.of(effectiveMapper));
       return withBlockingExecutor(xmlToJsonWithMapper.convert(source));
@@ -801,8 +801,8 @@ public class ReactiveVersionTransformer {
       return withBlockingExecutor(jsonToXmlConverter.convertToEvents(source));
     }
 
-    // XML 2.0 input - blocking StAX parsing
-    if (EPCISFormat.XML.equals(fromFormat) && EPCISVersion.VERSION_2_0_0.equals(fromVersion)) {
+    // XML 2.x input - blocking StAX parsing
+    if (EPCISFormat.XML.equals(fromFormat) && isVersion2(fromVersion)) {
       return withBlockingExecutor(xmlToJsonConverter.convertToEvents(source));
     }
 
@@ -890,7 +890,7 @@ public class ReactiveVersionTransformer {
 
     // Step 1: If input is XML 1.2/1.1, transform to XML 2.0 first (required for parsing).
     // Step 2: Parse XML 2.0 to events (internal method - NO mapper applied during parsing)
-    Multi<EPCISEvent> events = fromVersion == null || EPCISVersion.VERSION_2_0_0.equals(fromVersion)
+    Multi<EPCISEvent> events = fromVersion == null || isVersion2(fromVersion)
         ? parseXmlToEvents(source, documentAttributes)
         : inTwoSteps(source, toXml20(source, fromVersion), xml20 -> parseXmlToEvents(xml20, documentAttributes));
 
@@ -1314,6 +1314,11 @@ public class ReactiveVersionTransformer {
   }
 
   // ==================== Helper Methods ====================
+
+  /** XML 2.0 and 2.1 have the same namespace and structure, so both are read the same way. */
+  private static boolean isVersion2(EPCISVersion version) {
+    return version != null && version.compareTo(EPCISVersion.VERSION_2_0_0) >= 0;
+  }
 
   /** XML 1.2 or 1.1 to XML 2.0. */
   private Multi<byte[]> toXml20(ReactiveConversionSource source, EPCISVersion fromVersion) {

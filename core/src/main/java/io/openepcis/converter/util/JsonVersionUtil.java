@@ -22,6 +22,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
 import io.openepcis.constants.EPCIS;
 import io.openepcis.constants.EPCISVersion;
+import io.openepcis.model.epcis.SensorReport;
 import io.openepcis.model.epcis.util.CbvTerms;
 import org.apache.commons.lang3.Strings;
 
@@ -58,6 +59,9 @@ public final class JsonVersionUtil {
     changeCbvWords(event, toVersion);
 
     final boolean plainNames = toVersion.compareTo(EPCISVersion.VERSION_2_1_0) >= 0;
+    if (plainNames) {
+      changeSensorTypes(event);
+    }
     final JsonNode masterData =
         event.remove(plainNames ? EPCIS.MASTER_DATA_AVAILABLE_FOR_WITH_PREFIX : EPCIS.MASTER_DATA_AVAILABLE_FOR);
     if (masterData != null) {
@@ -85,6 +89,15 @@ public final class JsonVersionUtil {
         }
       }
     });
+  }
+
+  /** From 2.1 on a measurement type is only the plain term, a GS1 Web Vocabulary link is not allowed. */
+  private static void changeSensorTypes(final ObjectNode event) {
+    event.path(EPCIS.SENSOR_ELEMENT_LIST).forEach(element -> element.path(EPCIS.SENSOR_REPORT).forEach(report -> {
+      if (report instanceof ObjectNode object && object.path(EPCIS.TYPE).isTextual()) {
+        object.put(EPCIS.TYPE, SensorReport.toJsonSensorType(object.path(EPCIS.TYPE).textValue()));
+      }
+    }));
   }
 
   private static void changeCbvWord(

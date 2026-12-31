@@ -126,6 +126,22 @@ class MasterDataVersion12Test {
     assertEquals(words21, toJson(xml, EPCISFormat.XML, EPCISVersion.VERSION_2_1_0).get(field));
   }
 
+  // The 2.1 schema allows only the plain term, an own type is never changed
+  @ParameterizedTest(name = "{0}")
+  @CsvSource({
+      "https://ref.gs1.org/voc/Temperature, Temperature",
+      "gs1:Temperature, Temperature",
+      "Temperature, Temperature",
+      "ex:Smell, ex:Smell",
+      "https://example.com/Smell, https://example.com/Smell"
+  })
+  void sensorTypeIsThePlainTermInJson21(final String type, final String in21) throws Exception {
+    final String json = jsonEvent("2.0", "sensorElementList", "[{\"sensorReport\": [{\"type\": \"" + type + "\"}]}]");
+    final String path = "/sensorElementList/0/sensorReport/0/type";
+    assertEquals(in21, toJson(json, EPCISFormat.JSON_LD, EPCISVersion.VERSION_2_1_0).at(path).asText());
+    assertEquals(type, toJson(json, EPCISFormat.JSON_LD, EPCISVersion.VERSION_2_0_0).at(path).asText());
+  }
+
   private static String toXml21(final String json) throws Exception {
     final Conversion conversion = Conversion.builder()
         .fromMediaType(EPCISFormat.JSON_LD).toMediaType(EPCISFormat.XML).toVersion(EPCISVersion.VERSION_2_1_0).build();

@@ -31,6 +31,7 @@ import io.smallrye.context.api.NamedInstance;
 import io.smallrye.mutiny.Uni;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
@@ -51,6 +52,7 @@ import org.eclipse.microprofile.openapi.annotations.responses.APIResponse;
 import org.eclipse.microprofile.openapi.annotations.responses.APIResponses;
 import org.eclipse.microprofile.openapi.annotations.tags.Tag;
 import org.jboss.resteasy.reactive.RestHeader;
+import org.jboss.resteasy.reactive.RestPath;
 import org.jboss.resteasy.reactive.RestResponse;
 
 import java.io.BufferedInputStream;
@@ -77,14 +79,14 @@ public class DocumentConverterResource {
 
   // Method to convert the input XML EPCIS events into JSON EPCIS events
   @Operation(
-      summary = "Convert EPCIS document or event from 1.2/2.0 XML to EPCIS 2.0 JSON/JSON-LD.")
-  @Path("/convert/json/2.0")
+      summary = "Convert EPCIS document or event from XML version 1.2, 2.0 or 2.1 or JSON/JSON-LD 2.0 or 2.1 to EPCIS 2.0 or 2.1 JSON/JSON-LD.")
+  @Path("/convert/json/{version}")
   @POST
   @Consumes({MediaType.APPLICATION_XML, MediaType.APPLICATION_JSON, "application/ld+json"})
   @Produces(MediaType.APPLICATION_JSON)
   @RequestBody(
       description =
-          "Convert EPCIS document or single event from XML version 1.2 or 2.0 or JSON/JSON-LD 2.0 to EPCIS 2.0 JSON/JSON-LD.",
+          "Convert EPCIS document or single event from XML version 1.2, 2.0 or 2.1 or JSON/JSON-LD 2.0 or 2.1 to EPCIS 2.0 or 2.1 JSON/JSON-LD.",
       content = {
         @Content(
             mediaType = MediaType.APPLICATION_XML,
@@ -122,7 +124,7 @@ public class DocumentConverterResource {
       value = {
         @APIResponse(
             responseCode = "200",
-            description = "OK: Converted to EPCIS 2.0 JSON/JSON-LD successfully.",
+            description = "OK: Converted to EPCIS 2.0 or 2.1 JSON/JSON-LD successfully.",
             content =
                 @Content(
                     mediaType = MediaType.APPLICATION_JSON,
@@ -159,7 +161,14 @@ public class DocumentConverterResource {
                 "Internal Server Error: Unable to convert document or single event as server encountered problem.",
             content = @Content(schema = @Schema(implementation = ProblemResponseBody.class)))
       })
-  public StreamingOutput convertToJson_2_0(
+  public StreamingOutput convertToJson(
+      @Parameter(
+              name = "version",
+              description = "EPCIS version of the converted document.",
+              schema = @Schema(type = SchemaType.STRING, enumeration = {"2.0", "2.1"}),
+              in = ParameterIn.PATH)
+          @RestPath
+          String version,
       final InputStream inputDocument,
       @Parameter(
               name = "GS1-EPC-Format",
@@ -179,6 +188,7 @@ public class DocumentConverterResource {
       @RestHeader(value = "GS1-Extensions") String gs1Extensions,
       @Context HttpHeaders httpHeaders) {
 
+    final EPCISVersion toVersion = targetVersion(version);
     final MediaType mediaType = httpHeaders.getMediaType();
 
     if (mediaType == null || !GS1FormatSupport.isValidMediaType(mediaType)) {
@@ -193,7 +203,7 @@ public class DocumentConverterResource {
     final Conversion conversion = Conversion.builder()
         .fromMediaType(GS1FormatSupport.getEPCISFormat(mediaType))
         .toMediaType(EPCISFormat.JSON_LD)
-        .toVersion(EPCISVersion.VERSION_2_0_0)
+        .toVersion(toVersion)
         .build();
 
     // Use mapWith() to apply header-based format preferences
@@ -208,17 +218,17 @@ public class DocumentConverterResource {
     };
   }
 
-  // Method to convert the input JSON 2.0 EPCIS events into XML 2.0 EPCIS events
+  // Method to convert the input EPCIS events into XML 2.0 or 2.1 EPCIS events
   @Operation(
       summary =
-          "Convert EPCIS document or single event from XML version 1.2 or 2.0 or JSON/JSON-LD 2.0 to EPCIS 2.0 XML.")
-  @Path("/convert/xml/2.0")
+          "Convert EPCIS document or single event from XML version 1.2, 2.0 or 2.1 or JSON/JSON-LD 2.0 or 2.1 to EPCIS 2.0 or 2.1 XML.")
+  @Path("/convert/xml/{version}")
   @POST
   @Consumes({MediaType.APPLICATION_XML, MediaType.APPLICATION_JSON, "application/ld+json"})
   @Produces({MediaType.APPLICATION_XML})
   @RequestBody(
       description =
-          "Convert EPCIS document or single event from XML version 1.2 or 2.0 or JSON/JSON-LD 2.0 to EPCIS 2.0 XML.",
+          "Convert EPCIS document or single event from XML version 1.2, 2.0 or 2.1 or JSON/JSON-LD 2.0 or 2.1 to EPCIS 2.0 or 2.1 XML.",
       content = {
         @Content(
             mediaType = MediaType.APPLICATION_JSON,
@@ -256,7 +266,7 @@ public class DocumentConverterResource {
       value = {
         @APIResponse(
             responseCode = "200",
-            description = "OK: Converted to EPCIS 2.0 XML successfully.",
+            description = "OK: Converted to EPCIS 2.0 or 2.1 XML successfully.",
             content =
                 @Content(
                     schema = @Schema(implementation = EPCISDocument.class),
@@ -291,7 +301,14 @@ public class DocumentConverterResource {
                 "Internal Server Error: Unable to convert document or single event as server encountered problem.",
             content = @Content(schema = @Schema(implementation = ProblemResponseBody.class)))
       })
-  public StreamingOutput convertToXml_2_0(
+  public StreamingOutput convertToXml(
+      @Parameter(
+              name = "version",
+              description = "EPCIS version of the converted document.",
+              schema = @Schema(type = SchemaType.STRING, enumeration = {"2.0", "2.1"}),
+              in = ParameterIn.PATH)
+          @RestPath
+          String version,
       final InputStream inputDocument,
       @Parameter(
               name = "GS1-EPC-Format",
@@ -326,6 +343,7 @@ public class DocumentConverterResource {
       @RestHeader(value = "GS1-Extensions") String gs1Extensions,
       @Context HttpHeaders httpHeaders) {
 
+    final EPCISVersion toVersion = targetVersion(version);
     final MediaType mediaType = httpHeaders.getMediaType();
 
     if (mediaType == null || !GS1FormatSupport.isValidMediaType(mediaType)) {
@@ -340,7 +358,7 @@ public class DocumentConverterResource {
     final Conversion conversion = Conversion.builder()
         .fromMediaType(GS1FormatSupport.getEPCISFormat(mediaType))
         .toMediaType(EPCISFormat.XML)
-        .toVersion(EPCISVersion.VERSION_2_0_0)
+        .toVersion(toVersion)
         .build();
 
     // Use mapWith() to apply header-based format preferences
@@ -358,14 +376,14 @@ public class DocumentConverterResource {
   // Method to convert the input JSON 2.0 EPCIS events into XML 1.2 EPCIS events
   @Operation(
       summary =
-          "Convert EPCIS document or single event from XML version 1.2 or 2.0 or JSON/JSON-LD 2.0 to EPCIS 1.2 XML.")
+          "Convert EPCIS document or single event from XML version 1.2, 2.0 or 2.1 or JSON/JSON-LD 2.0 or 2.1 to EPCIS 1.2 XML.")
   @Path("/convert/xml/1.2")
   @POST
   @Consumes({MediaType.APPLICATION_XML, MediaType.APPLICATION_JSON, "application/ld+json"})
   @Produces(MediaType.APPLICATION_XML)
   @RequestBody(
       description =
-          "Convert EPCIS document or single event from XML version 1.2 or 2.0 or JSON/JSON-LD 2.0 to EPCIS 1.2 XML.",
+          "Convert EPCIS document or single event from XML version 1.2, 2.0 or 2.1 or JSON/JSON-LD 2.0 or 2.1 to EPCIS 1.2 XML.",
       content = {
         @Content(
             mediaType = MediaType.APPLICATION_JSON,
@@ -583,6 +601,11 @@ public class DocumentConverterResource {
         .map(RestResponse::ok)
         .onFailure()
         .transform(t -> t.getCause() != null ? t.getCause() : t);
+  }
+
+  // EPCIS 1.2 has its own method, any other version is 404
+  private static EPCISVersion targetVersion(final String version) {
+    return GS1FormatSupport.getEPCISVersion(version, EPCISVersion.VERSION_2_0_0).orElseThrow(NotFoundException::new);
   }
 
   // Only an explicit false keeps the 2.0 only content, no header or any other value is strict EPCIS 1.2

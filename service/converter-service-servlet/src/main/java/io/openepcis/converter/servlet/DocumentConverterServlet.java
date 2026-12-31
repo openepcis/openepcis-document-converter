@@ -19,6 +19,7 @@ import io.openepcis.constants.EPCISFormat;
 import io.openepcis.constants.EPCISVersion;
 import io.openepcis.converter.Conversion;
 import io.openepcis.converter.VersionTransformer;
+import io.openepcis.converter.common.GS1FormatSupport;
 import io.openepcis.converter.exception.FormatConverterException;
 import io.openepcis.converter.reactive.ReactiveConversionSource;
 import io.openepcis.converter.reactive.ReactiveVersionTransformer;
@@ -37,6 +38,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @WebServlet(name = "DocumentConverterServlet", urlPatterns = "/api/convert/*")
 public class DocumentConverterServlet extends HttpServlet {
@@ -53,11 +56,7 @@ public class DocumentConverterServlet extends HttpServlet {
   private static final List<String> CONSUMES =
       List.of(MediaType.APPLICATION_JSON, MediaType.APPLICATION_XML, "application/ld+json");
 
-  private static final String CONVERT_JSON_2_0 = "/convert/json/2.0";
-
-  private static final String CONVERT_XML_2_0 = "/convert/xml/2.0";
-
-  private static final String CONVERT_XML_1_2 = "/convert/xml/1.2";
+  private static final Pattern TARGET = Pattern.compile("/(json|xml)/([^/]+)");
 
   @Inject VersionTransformer versionTransformer;
 
@@ -84,26 +83,21 @@ public class DocumentConverterServlet extends HttpServlet {
       return;
     }
     try {
-      if (req.getRequestURI().endsWith(CONVERT_JSON_2_0)) {
-        if (!servletSupport.accepted(accept, "json", resp)) {
-          return;
-        }
-        resp.setContentType(MediaType.APPLICATION_JSON + ";charset=UTF-8");
-        runVersionTransformer(
-            req, resp, from.get(), EPCISFormat.JSON_LD, EPCISVersion.VERSION_2_0_0);
-      } else {
-        if (!servletSupport.accepted(accept, "xml", resp)) {
-          return;
-        }
-        resp.setContentType(MediaType.APPLICATION_XML + ";charset=UTF-8");
-        if (req.getRequestURI().endsWith(CONVERT_XML_2_0)) {
-          runVersionTransformer(req, resp, from.get(), EPCISFormat.XML, EPCISVersion.VERSION_2_0_0);
-        } else if (req.getRequestURI().endsWith(CONVERT_XML_1_2)) {
-          runVersionTransformer(req, resp, from.get(), EPCISFormat.XML, EPCISVersion.VERSION_1_2_0);
-        } else {
-          resp.sendError(HttpServletResponse.SC_NOT_FOUND);
-        }
+      // The address after /api/convert is the target: /json/2.1 or /xml/1.2
+      final Matcher target = TARGET.matcher(String.valueOf(req.getPathInfo()));
+      final boolean toJson = target.matches() && "json".equals(target.group(1));
+      final Optional<EPCISVersion> toVersion = target.matches()
+          ? GS1FormatSupport.getEPCISVersion(target.group(2), toJson ? EPCISVersion.VERSION_2_0_0 : EPCISVersion.VERSION_1_2_0)
+          : Optional.empty();
+      if (toVersion.isEmpty()) {
+        resp.sendError(HttpServletResponse.SC_NOT_FOUND);
+        return;
       }
+      if (!servletSupport.accepted(accept, toJson ? "json" : "xml", resp)) {
+        return;
+      }
+      resp.setContentType((toJson ? MediaType.APPLICATION_JSON : MediaType.APPLICATION_XML) + ";charset=UTF-8");
+      runVersionTransformer(req, resp, from.get(), toJson ? EPCISFormat.JSON_LD : EPCISFormat.XML, toVersion.get());
     } catch (Exception e) {
       LOG.log(Level.SEVERE, "Conversion failed", e);
       servletSupport.writeException(new BadRequestException(e.getMessage(), e), accept.get(), resp);

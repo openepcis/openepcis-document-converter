@@ -19,6 +19,7 @@ import io.openepcis.constants.EPCISFormat;
 import io.openepcis.constants.EPCISVersion;
 import io.openepcis.converter.collector.EventHandler;
 import io.openepcis.converter.collector.XmlEPCISEventCollector;
+import io.openepcis.converter.common.GS1FormatSupport;
 import io.openepcis.converter.exception.FormatConverterException;
 import io.openepcis.converter.json.JsonToXmlConverter;
 import io.openepcis.converter.reactive.ReactiveVersionTransformer;
@@ -209,9 +210,7 @@ public class VersionTransformer {
 
     // Only MAJOR.MINOR is allowed: 1.2 (XML only), 2.0, 2.1
     final String schemaVersion = preScanVersion;
-    return EPCISVersion.fromString(schemaVersion)
-        .filter(version -> schemaVersion.equals(version.getDocumentVersion()))
-        .filter(version -> !isJson || version.compareTo(EPCISVersion.VERSION_2_0_0) >= 0)
+    return GS1FormatSupport.getEPCISVersion(schemaVersion, isJson ? EPCISVersion.VERSION_2_0_0 : EPCISVersion.VERSION_1_1_0)
         .orElseThrow(() -> new FormatConverterException(String.format("Provided document contains unsupported EPCIS document version %s", schemaVersion)));
   }
 

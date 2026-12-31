@@ -16,6 +16,7 @@
 package io.openepcis.converter.common;
 
 import io.openepcis.constants.EPCISFormat;
+import io.openepcis.constants.EPCISVersion;
 import io.openepcis.model.epcis.EPCISEvent;
 import io.openepcis.model.epcis.constants.CommonConstants;
 import io.openepcis.model.epcis.format.CBVFormat;
@@ -95,6 +96,18 @@ public class GS1FormatSupport {
         || (MediaType.APPLICATION_JSON_TYPE.getType().equals(type)
             && MediaType.APPLICATION_JSON_TYPE.getSubtype().equals(subtype))
         || ("application".equals(type) && "ld+json".equals(subtype));
+  }
+
+  /**
+   * The EPCIS version of a document version such as 2.1. Only MAJOR.MINOR is allowed, as in the documents.
+   *
+   * @param documentVersion document version ex: 1.2, 2.0, 2.1
+   * @param oldest older versions are not accepted
+   */
+  public static Optional<EPCISVersion> getEPCISVersion(final String documentVersion, final EPCISVersion oldest) {
+    return EPCISVersion.fromString(documentVersion)
+        .filter(version -> version.getDocumentVersion().equals(documentVersion))
+        .filter(version -> version.compareTo(oldest) >= 0);
   }
 
   public static EPCISFormat getEPCISFormat(MediaType mediaType) {

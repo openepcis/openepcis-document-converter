@@ -30,6 +30,9 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @QuarkusTest
 public abstract class AbstractDocumentConverterTest {
@@ -45,6 +48,35 @@ public abstract class AbstractDocumentConverterTest {
     jsonConverterAPI_2_0 = url() + "/json/2.0";
     xmlConverterAPI_2_0 = url() + "/xml/2.0";
     xmlConverterAPI_1_2 = url() + "/xml/1.2";
+  }
+
+  // The version in the address is the version of the converted document
+  @ParameterizedTest(name = "{0} document to {1}")
+  @CsvSource({"XML,/json/2.0", "XML,/json/2.1", "JSON,/json/2.1", "JSON,/xml/2.1", "XML,/xml/2.1", "JSON,/xml/2.0", "JSON,/xml/1.2"})
+  public void convertedDocumentHasTheVersionOfTheAddress(final String from, final String address) {
+    final Response response = convert(from, address);
+
+    Assertions.assertEquals(200, response.getStatusCode());
+    final String version = address.replaceAll(".*/", "");
+    final String written = address.startsWith("/json")
+        ? response.jsonPath().getString("schemaVersion")
+        : Commons.getXmlPath(response.getBody().asString()).getString("EPCISDocument.@schemaVersion");
+    Assertions.assertEquals(version, written);
+  }
+
+  @ParameterizedTest(name = "{0} is not found")
+  @ValueSource(strings = {"/json/1.2", "/json/2.0.1", "/json/3.0", "/xml/1.1", "/xml/2.1.0", "/xml/3.0", "/csv/2.0"})
+  public void unknownVersionIsNotFound(final String address) {
+    Assertions.assertEquals(404, convert("JSON", address).getStatusCode());
+  }
+
+  private Response convert(final String from, final String address) {
+    final String file = "XML".equals(from) ? "XML/Capture/Documents/ObjectEvent.xml" : "JSON/Capture/Documents/ObjectEvent.json";
+    return RestAssured.given()
+        .contentType("XML".equals(from) ? ContentType.XML : ContentType.JSON)
+        .body(Commons.getInputStream("2.0/EPCIS/" + file))
+        .when()
+        .post(url() + address);
   }
 
   /** REST Assured test cases for converting the XML to JSON/JSON-LD */
